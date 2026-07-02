@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
   LayoutDashboard, TrendingUp, Truck, Network, Binary, GitBranch, Package,
   MessageSquare, FileText, BookOpen, Settings, Plus, ChevronRight, Send,
@@ -7,12 +7,110 @@ import {
   ArrowRight, Play, RefreshCw, Save, ChevronDown, Info, Target,
   Activity, Database, Globe, Lock, Star, Award, PieChart
 } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
+import { Skeleton } from "./components/ui/skeleton";
+import {
+  BackendSolution,
+  ChatHistoryItem,
+  ChatResponse,
+  DynamicSolution,
+  ILPSolution,
+  InventorySolution,
+  LPSolution,
+  ModuleType,
+  NetworkSolution,
+  ProblemDetails,
+  ProblemRecord,
+  SensitivityParameter,
+  SensitivityResponse,
+  SolveResponse,
+  TransportSolution,
+  getChatHistory,
+  getHistory,
+  runSensitivity,
+  sendChatMessage,
+  solveProblem,
+} from "../lib/api";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type Screen =
   | "dashboard" | "lp" | "transporte" | "redes" | "ilp"
   | "dinamica" | "inventarios" | "chat" | "registro" | "biblioteca"
   | "configuracion" | "wizard";
+
+type ActiveProblem = SolveResponse & { statement: string } & Partial<ProblemDetails>;
+
+type AppContextValue = {
+  activeProblem: ActiveProblem | null;
+  setActiveProblem: (problem: ActiveProblem | null) => void;
+};
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+function useAppContext() {
+  const context = useContext(AppContext);
+  if (!context) {
+    throw new Error("AppContext no disponible");
+  }
+  return context;
+}
+
+const moduleDisplayNames: Record<ModuleType, string> = {
+  lp: "Programación Lineal",
+  transporte: "Transporte",
+  redes: "Redes",
+  ilp: "PL Entera",
+  dinamica: "Prog. Dinámica",
+  inventarios: "Inventarios",
+};
+
+const screenByModule: Record<ModuleType, Screen> = {
+  lp: "lp",
+  transporte: "transporte",
+  redes: "redes",
+  ilp: "ilp",
+  dinamica: "dinamica",
+  inventarios: "inventarios",
+};
+
+const moduleByScreen: Partial<Record<Screen, ModuleType>> = {
+  lp: "lp",
+  transporte: "transporte",
+  redes: "redes",
+  ilp: "ilp",
+  dinamica: "dinamica",
+  inventarios: "inventarios",
+};
+
+function isModuleType(value: string): value is ModuleType {
+  return value in moduleDisplayNames;
+}
+
+function formatNumber(value: number, fractionDigits = 2) {
+  if (!Number.isFinite(value)) return "—";
+  return new Intl.NumberFormat("es-ES", {
+    maximumFractionDigits: fractionDigits,
+    minimumFractionDigits: 0,
+  }).format(value);
+}
+
+function formatScalar(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "number") return formatNumber(value, 4);
+  if (typeof value === "boolean") return value ? "Sí" : "No";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
+function renderValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value.map((item) => formatScalar(item)).join(", ");
+  }
+  if (value && typeof value === "object") {
+    return JSON.stringify(value);
+  }
+  return formatScalar(value);
+}
 
 // ─── Shared Components ────────────────────────────────────────────────────────
 function Badge({ children, color = "blue" }: { children: React.ReactNode; color?: string }) {
@@ -63,15 +161,19 @@ function Card({ children, className = "" }: { children: React.ReactNode; classNa
 }
 
 // ─── AI Chat Panel ────────────────────────────────────────────────────────────
-function AIChatPanel({ module }: { module: string }) {
-  const [messages, setMessages] = useState([
-    {
-      role: "ai",
-      text: `Hola! Soy tu tutor socrático para ${module}. ¿Qué problema estás resolviendo hoy? Cuéntame sobre tu enunciado y te haré preguntas orientadoras para que construyas el modelo correctamente.`,
-      time: "14:23",
-    },
-  ]);
+type ChatMessage = {
+  role: "user" | "assistant";
+  text: string;
+  time: string;
+  toolCalls?: Array<Record<string, unknown>>;
+};
+
+function AIChatPanel({ module, conversationId }: { module: string; conversationId?: number | null }) {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const presets: Record<string, string[]> = {
     "Prog. Lineal": ["¿Están bien definidas mis variables?", "Valida mi función objetivo", "¿Cuáles restricciones me faltan?", "Hazme preguntas orientadoras", "Detecta errores en mi modelo"],
@@ -84,90 +186,163 @@ function AIChatPanel({ module }: { module: string }) {
 
   const modulePresets = presets[module] || presets["Prog. Lineal"];
 
-  function send(text: string) {
-    if (!text.trim()) return;
-    const responses: string[] = [
-      "Excelente pregunta. Antes de responder directamente, ¿puedes decirme qué criterio usarías para definir esa variable? Piensa en la unidad de medida.",
-      "Interesante. ¿Has verificado que todas tus restricciones representan limitaciones reales del problema? ¿Alguna podría ser redundante?",
-      "Bien. ¿Cuál es el objetivo de negocio aquí — maximizar ganancia o minimizar costo? ¿Qué pasa si cambias el signo?",
-      "Antes de continuar, ¿puedes identificar cuántas variables de decisión tienes y si todas son controlables por el decisor?",
-      "¿Has verificado que el sistema de restricciones tiene solución factible? Intenta graficar las restricciones principales primero.",
-    ];
-    const aiResponse = responses[Math.floor(Math.random() * responses.length)];
+  useEffect(() => {
+    if (!conversationId) {
+      setMessages([]);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingHistory(true);
+    setError(null);
+
+    getChatHistory(conversationId)
+      .then((history) => {
+        if (cancelled) return;
+        const formatted: ChatMessage[] = history.map((item) => ({
+          role: item.role === "assistant" ? "assistant" : "user",
+          text: item.content,
+          time: item.created_at ? new Date(item.created_at).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : "",
+        }));
+        setMessages(formatted);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "No se pudo cargar el historial");
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId]);
+
+  async function send(text: string) {
+    if (!text.trim() || !conversationId || sending) return;
+
     const now = new Date();
     const time = `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
-    setMessages((m) => [
-      ...m,
-      { role: "user", text, time },
-      { role: "ai", text: aiResponse, time },
-    ]);
+    setError(null);
+    setSending(true);
+    setMessages((current) => [...current, { role: "user", text, time }]);
     setInput("");
+
+    try {
+      const response = await sendChatMessage(conversationId, text);
+      setMessages((current) => [
+        ...current,
+        {
+          role: "assistant",
+          text: response.reply,
+          time,
+          toolCalls: response.tool_calls,
+        },
+      ]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo enviar el mensaje");
+      setMessages((current) => current.slice(0, -1));
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
     <div className="flex flex-col h-full bg-white border-l border-slate-200">
-      {/* Header */}
       <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center gap-2">
         <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
         <span className="text-sm font-semibold text-slate-800">IA Socrática</span>
         <Badge color="green">Activo</Badge>
+        {conversationId ? <Badge color="blue">Conversación #{conversationId}</Badge> : <Badge color="gray">Sin problema activo</Badge>}
         <button className="ml-auto text-slate-400 hover:text-slate-600 transition-colors">
           <Save size={14} />
         </button>
       </div>
 
-      {/* Messages */}
+      {error && (
+        <div className="p-3 border-b border-slate-200">
+          <Alert variant="destructive">
+            <AlertTitle>Error</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin">
-        {messages.map((m, i) => (
-          <div key={i} className={`flex gap-2 ${m.role === "user" ? "flex-row-reverse" : ""}`}>
-            {m.role === "ai" && (
-              <div className="w-7 h-7 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0 mt-0.5">
-                <Zap size={13} className="text-white" />
-              </div>
-            )}
-            <div className={`max-w-[85%] ${m.role === "ai" ? "" : "items-end"}`}>
-              <div className={`px-3 py-2 rounded-xl text-sm leading-relaxed ${
-                m.role === "ai"
-                  ? "bg-blue-50 text-slate-800 border border-blue-100 rounded-tl-sm"
-                  : "bg-blue-600 text-white rounded-tr-sm"
-              }`}>
-                {m.text}
-              </div>
-              <span className={`text-[10px] text-slate-400 mt-0.5 block ${m.role === "user" ? "text-right" : ""}`}>{m.time}</span>
-            </div>
+        {loadingHistory ? (
+          <div className="space-y-3">
+            <Skeleton className="h-16 w-[85%] rounded-xl" />
+            <Skeleton className="ml-auto h-16 w-[80%] rounded-xl" />
+            <Skeleton className="h-16 w-[75%] rounded-xl" />
           </div>
-        ))}
+        ) : messages.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-500 leading-relaxed">
+            Resuelve un problema para activar el chat con el backend y persistir el historial real de la conversación.
+          </div>
+        ) : (
+          messages.map((message, index) => (
+            <div key={`${message.role}-${index}`} className={`flex gap-2 ${message.role === "user" ? "flex-row-reverse" : ""}`}>
+              {message.role === "assistant" && (
+                <div className="w-7 h-7 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <Zap size={13} className="text-white" />
+                </div>
+              )}
+              <div className={`max-w-[85%] ${message.role === "assistant" ? "" : "items-end"}`}>
+                <div className={`px-3 py-2 rounded-xl text-sm leading-relaxed ${
+                  message.role === "assistant"
+                    ? "bg-blue-50 text-slate-800 border border-blue-100 rounded-tl-sm"
+                    : "bg-blue-600 text-white rounded-tr-sm"
+                }`}>
+                  {message.text}
+                </div>
+                <div className={`flex items-center gap-2 mt-0.5 ${message.role === "user" ? "justify-end" : ""}`}>
+                  <span className="text-[10px] text-slate-400 block">{message.time}</span>
+                  {message.toolCalls && message.toolCalls.length > 0 && (
+                    <Badge color="purple">🔧 Recalculado con Python</Badge>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
-      {/* Presets */}
       <div className="px-3 py-2 border-t border-slate-100">
         <div className="flex flex-wrap gap-1.5">
-          {modulePresets.map((p) => (
+          {modulePresets.map((preset) => (
             <button
-              key={p}
-              onClick={() => send(p)}
-              className="text-[11px] px-2.5 py-1 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-full text-slate-600 transition-all cursor-pointer"
+              key={preset}
+              onClick={() => send(preset)}
+              disabled={!conversationId || sending}
+              className="text-[11px] px-2.5 py-1 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-full text-slate-600 transition-all cursor-pointer disabled:opacity-50"
             >
-              {p}
+              {preset}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Input */}
       <div className="p-3 border-t border-slate-200">
         <div className="flex gap-2 items-end">
           <textarea
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(input); } }}
-            placeholder="Escribe tu pregunta o pega tu modelo..."
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void send(input);
+              }
+            }}
+            placeholder={conversationId ? "Escribe tu pregunta o pega tu modelo..." : "Resuelve un problema para habilitar el chat..."}
             rows={2}
-            className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 bg-slate-50"
+            disabled={!conversationId || sending}
+            className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 bg-slate-50 disabled:opacity-60"
           />
           <button
-            onClick={() => send(input)}
-            className="w-9 h-9 bg-blue-600 hover:bg-blue-700 rounded-lg flex items-center justify-center text-white transition-colors flex-shrink-0 cursor-pointer"
+            onClick={() => void send(input)}
+            disabled={!conversationId || sending}
+            className="w-9 h-9 bg-blue-600 hover:bg-blue-700 rounded-lg flex items-center justify-center text-white transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Send size={15} />
           </button>
@@ -325,39 +500,194 @@ function Dashboard({ setScreen }: { setScreen: (s: Screen) => void }) {
   );
 }
 
+function useCurrentProblem(moduleType: ModuleType) {
+  const { activeProblem } = useAppContext();
+  const problem = activeProblem?.module_type === moduleType ? activeProblem : null;
+  return { activeProblem, problem };
+}
+
+function SensitivityCard({
+  problemId,
+  title = "Análisis de sensibilidad",
+  emptyLabel = "Ejemplo — resuelve un problema para ver la sensibilidad real",
+}: {
+  problemId?: number | null;
+  title?: string;
+  emptyLabel?: string;
+}) {
+  const [data, setData] = useState<SensitivityResponse["sensitivity"] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const sensitivityRows = data?.parameters ?? [];
+
+  async function handleRun() {
+    if (!problemId || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await runSensitivity(problemId);
+      setData(result.sensitivity);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo calcular la sensibilidad");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Card className="p-5">
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div className="flex items-center gap-2">
+          <span className="w-6 h-6 bg-purple-600 text-white rounded-full flex items-center justify-center text-xs font-bold">9</span>
+          <h3 className="text-sm font-semibold text-slate-800">{title}</h3>
+        </div>
+        <button
+          onClick={() => void handleRun()}
+          disabled={!problemId || loading}
+          className="px-3 py-1.5 text-xs rounded-lg border border-purple-200 text-purple-700 hover:bg-purple-50 transition-colors disabled:opacity-50"
+        >
+          {loading ? "Calculando..." : "Análisis de sensibilidad"}
+        </button>
+      </div>
+
+      {!problemId && (
+        <Alert>
+          <AlertTitle>Ejemplo</AlertTitle>
+          <AlertDescription>{emptyLabel}</AlertDescription>
+        </Alert>
+      )}
+
+      {error && (
+        <div className="mt-3">
+          <Alert variant="destructive">
+            <AlertTitle>Error</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="space-y-3 mt-3">
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-20 w-full" />
+        </div>
+      ) : sensitivityRows.length > 0 ? (
+        <>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200">
+                  {['Parámetro', 'Valor original', 'Elasticidad aprox.', 'Puntos'].map((header) => (
+                    <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600 whitespace-nowrap">{header}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sensitivityRows.map((parameter) => (
+                  <tr key={parameter.path} className="hover:bg-slate-50 align-top">
+                    <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">{parameter.path}</td>
+                    <td className="px-3 py-2 font-mono text-slate-700">{formatNumber(parameter.original_value, 4)}</td>
+                    <td className="px-3 py-2 font-mono text-slate-700">{parameter.elasticity_approx ?? "—"}</td>
+                    <td className="px-3 py-2 text-slate-700">
+                      <div className="space-y-1">
+                        {parameter.points.map((point) => (
+                          <div key={point.delta_pct} className="rounded bg-slate-50 px-2 py-1">
+                            <div className="font-mono text-[11px] text-slate-700">
+                              {point.delta_pct}% → {formatNumber(point.new_param_value, 4)} | Z = {point.new_objective_value ?? "—"}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+          {problemId ? "Pulsa el botón para calcular la sensibilidad real del problema activo." : emptyLabel}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 // ─── Screen: LP Module ────────────────────────────────────────────────────────
 function LPModule() {
+  const { problem } = useCurrentProblem("lp");
   const [activeTab, setActiveTab] = useState("modelo");
-  const tabs = ["Descripción", "Datos", "Variables", "Modelo", "Resolución", "Interpretación", "IA Socrática", "Validación"];
-
   const [objType, setObjType] = useState<"MAX" | "MIN">("MAX");
   const [method, setMethod] = useState("Simplex");
 
+  const tabs = ["Descripción", "Datos", "Variables", "Modelo", "Resolución", "Interpretación", "IA Socrática", "Validación"];
+  const model = problem?.params as {
+    variables?: string[];
+    var_labels?: Record<string, string>;
+    objective?: { sense?: string; coefficients?: Record<string, number> };
+    constraints?: Array<{ name?: string; coefficients?: Record<string, number>; relation?: string; rhs?: number }>;
+  } | undefined;
+  const solution = problem?.solution as LPSolution | undefined;
+  const variableNames = model?.variables?.length ? model.variables : ["x1", "x2"];
+  const variableLabels = model?.var_labels ?? { x1: "Unidades de A", x2: "Unidades de B" };
+  const objectiveCoefficients = model?.objective?.coefficients ?? { x1: 5, x2: 4 };
+  const constraints = model?.constraints ?? [
+    { name: "Horas máquina", coefficients: { x1: 6, x2: 4 }, relation: "<=", rhs: 240 },
+    { name: "Materia prima", coefficients: { x1: 4, x2: 8 }, relation: "<=", rhs: 500 },
+  ];
+
+  const dynamicObjective = `${model?.objective?.sense?.toUpperCase() ?? "MAX"}  Z = ${variableNames
+    .map((variable) => `${objectiveCoefficients[variable] ?? 0}${variable}`)
+    .join(" + ")}`;
+
+  const dynamicConstraints = constraints.map((constraint) => {
+    const expression = variableNames
+      .map((variable) => `${constraint.coefficients?.[variable] ?? 0}${variable}`)
+      .join(" + ");
+    return `${expression}  ${constraint.relation ?? "<="}  ${constraint.rhs ?? 0}`;
+  });
+
+  const solutionVariables = solution?.variables ?? variableNames.map((variable, index) => ({
+    name: variable,
+    label: variableLabels[variable] ?? `Variable ${index + 1}`,
+    value: index === 0 ? 30 : 15,
+  }));
+
+  const solutionValue = solution?.objective_value ?? 210;
+  const moduleTitle = problem ? moduleDisplayNames.lp : "Prog. Lineal";
+
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      {/* Sub-tabs */}
       <div className="bg-white border-b border-slate-200 px-6">
         <div className="flex gap-0 overflow-x-auto">
-          {tabs.map((t) => (
+          {tabs.map((tab) => (
             <button
-              key={t}
-              onClick={() => setActiveTab(t.toLowerCase())}
+              key={tab}
+              onClick={() => setActiveTab(tab.toLowerCase())}
               className={`px-4 py-3 text-xs font-medium whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
-                activeTab === t.toLowerCase()
+                activeTab === tab.toLowerCase()
                   ? "border-blue-500 text-blue-600"
                   : "border-transparent text-slate-500 hover:text-slate-700"
               }`}
             >
-              {t}
+              {tab}
             </button>
           ))}
         </div>
       </div>
 
       <div className="flex-1 flex overflow-hidden">
-        {/* Left Panel */}
         <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
-          {/* Step 1 */}
+          {!problem && (
+            <Alert>
+              <AlertTitle>Ejemplo</AlertTitle>
+              <AlertDescription>Resuelve un problema para ver aquí tus datos reales del backend.</AlertDescription>
+            </Alert>
+          )}
+
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">1</span>
@@ -365,11 +695,11 @@ function LPModule() {
             </div>
             <textarea
               className="w-full h-24 text-sm border border-slate-200 rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 bg-white"
-              defaultValue="Una fábrica produce dos productos A y B. El producto A genera $5 de ganancia por unidad y el B genera $4. Se dispone de 240 horas de máquina y 500 kg de materia prima. Cada unidad de A requiere 6h máquina y 4kg MP; cada unidad de B requiere 4h máquina y 8kg MP. Maximizar la ganancia total."
+              value={problem?.statement ?? "Una fábrica produce dos productos A y B. El producto A genera $5 de ganancia por unidad y el B genera $4. Se dispone de 240 horas de máquina y 500 kg de materia prima. Cada unidad de A requiere 6h máquina y 4kg MP; cada unidad de B requiere 4h máquina y 8kg MP. Maximizar la ganancia total."}
+              readOnly
             />
           </Card>
 
-          {/* Step 2 – Data Table */}
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">2</span>
@@ -379,21 +709,25 @@ function LPModule() {
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
-                    {["Recurso", "Producto A (x₁)", "Producto B (x₂)", "Disponibilidad"].map((h) => (
-                      <th key={h} className="px-3 py-2 text-left font-semibold text-slate-600">{h}</th>
+                    <th className="px-3 py-2 text-left font-semibold text-slate-600">Restricción</th>
+                    {variableNames.map((variable) => (
+                      <th key={variable} className="px-3 py-2 text-left font-semibold text-slate-600">
+                        {variableLabels[variable] ?? variable}
+                      </th>
                     ))}
+                    <th className="px-3 py-2 text-left font-semibold text-slate-600">Disponibilidad</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {[
-                    ["Horas máquina", "6 h/u", "4 h/u", "240 h"],
-                    ["Materia prima (kg)", "4 kg/u", "8 kg/u", "500 kg"],
-                    ["Ganancia unitaria", "$5/u", "$4/u", "—"],
-                  ].map((row, i) => (
-                    <tr key={i} className="hover:bg-slate-50">
-                      {row.map((cell, j) => (
-                        <td key={j} className="px-3 py-2 text-slate-700">{cell}</td>
+                  {constraints.map((constraint) => (
+                    <tr key={constraint.name} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 text-slate-700">{constraint.name ?? "Restricción"}</td>
+                      {variableNames.map((variable) => (
+                        <td key={variable} className="px-3 py-2 text-slate-700 font-mono">
+                          {formatScalar(constraint.coefficients?.[variable])}
+                        </td>
                       ))}
+                      <td className="px-3 py-2 text-slate-700 font-mono">{formatScalar(constraint.rhs)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -401,21 +735,17 @@ function LPModule() {
             </div>
           </Card>
 
-          {/* Step 3 – Variables */}
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">3</span>
               <h3 className="text-sm font-semibold text-slate-800">Variables de decisión</h3>
             </div>
             <div className="space-y-2">
-              {[
-                { var: "x₁", desc: "Unidades producidas del Producto A por semana", unit: "unidades/semana" },
-                { var: "x₂", desc: "Unidades producidas del Producto B por semana", unit: "unidades/semana" },
-              ].map((v) => (
-                <div key={v.var} className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg border border-slate-200">
-                  <span className="font-mono text-blue-700 font-semibold text-sm w-8">{v.var}</span>
-                  <span className="flex-1 text-sm text-slate-700">{v.desc}</span>
-                  <Badge color="gray">{v.unit}</Badge>
+              {variableNames.map((variable, index) => (
+                <div key={variable} className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg border border-slate-200">
+                  <span className="font-mono text-blue-700 font-semibold text-sm w-8">{variable}</span>
+                  <span className="flex-1 text-sm text-slate-700">{variableLabels[variable] ?? `Variable ${index + 1}`}</span>
+                  <Badge color="gray">unidades</Badge>
                 </div>
               ))}
               <button className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer">
@@ -424,7 +754,6 @@ function LPModule() {
             </div>
           </Card>
 
-          {/* Step 4 – Objective */}
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">4</span>
@@ -432,25 +761,23 @@ function LPModule() {
             </div>
             <div className="flex items-center gap-3">
               <div className="flex rounded-lg overflow-hidden border border-slate-200">
-                {(["MAX", "MIN"] as const).map((t) => (
+                {(["MAX", "MIN"] as const).map((type) => (
                   <button
-                    key={t}
-                    onClick={() => setObjType(t)}
+                    key={type}
+                    onClick={() => setObjType(type)}
                     className={`px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                      objType === t ? "bg-blue-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"
+                      objType === type ? "bg-blue-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"
                     }`}
-                  >{t}</button>
+                  >
+                    {type}
+                  </button>
                 ))}
               </div>
               <span className="font-mono text-sm text-slate-700">Z =</span>
-              <input
-                defaultValue="5x₁ + 4x₂"
-                className="flex-1 font-mono text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-              />
+              <input value={dynamicObjective.replace(/^MAX\s+Z\s+=\s+|^MIN\s+Z\s+=\s+/, "")} readOnly className="flex-1 font-mono text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white" />
             </div>
           </Card>
 
-          {/* Step 5 – Constraints */}
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">5</span>
@@ -460,24 +787,18 @@ function LPModule() {
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
-                    {["Nombre", "Expresión", "Tipo", "RHS"].map((h) => (
-                      <th key={h} className="px-3 py-2 text-left font-semibold text-slate-600">{h}</th>
+                    {["Nombre", "Expresión", "Tipo", "RHS"].map((header) => (
+                      <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {[
-                    ["Horas máquina", "6x₁ + 4x₂", "≤", "240"],
-                    ["Materia prima", "4x₁ + 8x₂", "≤", "500"],
-                    ["No negatividad x₁", "x₁", "≥", "0"],
-                    ["No negatividad x₂", "x₂", "≥", "0"],
-                  ].map((row, i) => (
-                    <tr key={i} className="hover:bg-slate-50">
-                      {row.map((cell, j) => (
-                        <td key={j} className="px-3 py-2">
-                          <span className={j === 2 ? "font-mono font-bold text-blue-700" : "font-mono text-slate-700"}>{cell}</span>
-                        </td>
-                      ))}
+                  {constraints.map((constraint) => (
+                    <tr key={`${constraint.name}-${constraint.rhs}`} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 text-slate-700 font-mono">{constraint.name ?? "Restricción"}</td>
+                      <td className="px-3 py-2 text-slate-700 font-mono">{variableNames.map((variable) => `${constraint.coefficients?.[variable] ?? 0}${variable}`).join(" + ")}</td>
+                      <td className="px-3 py-2"><span className="font-mono font-bold text-blue-700">{constraint.relation ?? "<="}</span></td>
+                      <td className="px-3 py-2 text-slate-700 font-mono">{formatScalar(constraint.rhs)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -488,40 +809,39 @@ function LPModule() {
             </button>
           </Card>
 
-          {/* Step 6 – Model Preview */}
           <Card className="p-5">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">6</span>
                 <h3 className="text-sm font-semibold text-slate-800">Modelo matemático completo</h3>
               </div>
-              <Badge color="green"><CheckCircle size={11} className="mr-1" />Válido</Badge>
+              <Badge color="green"><CheckCircle size={11} className="mr-1" />{problem ? "Válido" : "Ejemplo"}</Badge>
             </div>
             <FormulaBlock>
-              {`MAX  Z = 5x₁ + 4x₂\n\nSujeto a:\n  6x₁ + 4x₂  ≤  240    (capacidad máquina)\n  4x₁ + 8x₂  ≤  500    (materia prima)\n       x₁     ≥    0    (no negatividad)\n       x₂     ≥    0    (no negatividad)`}
+              {`${dynamicObjective}\n\nSujeto a:\n${dynamicConstraints.map((constraint) => `  ${constraint}`).join("\n")}`}
             </FormulaBlock>
           </Card>
 
-          {/* Step 7 – Method */}
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">7</span>
               <h3 className="text-sm font-semibold text-slate-800">Método de resolución</h3>
             </div>
             <div className="flex flex-wrap gap-2">
-              {["Gráfico", "Simplex", "Gran M", "Dos Fases", "Software"].map((m) => (
+              {["Gráfico", "Simplex", "Gran M", "Dos Fases", "Software"].map((currentMethod) => (
                 <button
-                  key={m}
-                  onClick={() => setMethod(m)}
+                  key={currentMethod}
+                  onClick={() => setMethod(currentMethod)}
                   className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                    method === m ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                    method === currentMethod ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
                   }`}
-                >{m}</button>
+                >
+                  {currentMethod}
+                </button>
               ))}
             </div>
           </Card>
 
-          {/* Step 8 – Solution */}
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-emerald-600 text-white rounded-full flex items-center justify-center text-xs font-bold">8</span>
@@ -529,55 +849,41 @@ function LPModule() {
               <Badge color="green">Óptimo encontrado</Badge>
             </div>
             <div className="grid grid-cols-3 gap-3 mb-4">
-              {[
-                { label: "x₁* (Producto A)", value: "30 unidades" },
-                { label: "x₂* (Producto B)", value: "15 unidades" },
-                { label: "Z* (Ganancia)", value: "$210" },
-              ].map((r) => (
-                <div key={r.label} className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-center">
-                  <div className="text-lg font-bold text-emerald-700 font-mono">{r.value}</div>
-                  <div className="text-xs text-emerald-600 mt-0.5">{r.label}</div>
+              {solutionVariables.map((variable) => (
+                <div key={variable.name} className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-center">
+                  <div className="text-lg font-bold text-emerald-700 font-mono">{formatNumber(variable.value, 4)} unidades</div>
+                  <div className="text-xs text-emerald-600 mt-0.5">{variable.label ?? variable.name}</div>
+                </div>
+              ))}
+              <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-center">
+                <div className="text-lg font-bold text-emerald-700 font-mono">${formatNumber(solutionValue, 4)}</div>
+                <div className="text-xs text-emerald-600 mt-0.5">Z* (Ganancia)</div>
+              </div>
+            </div>
+            <div className="bg-slate-50 rounded-lg p-3 text-xs space-y-1">
+              {(solution?.constraints ?? constraints.map((constraint) => ({
+                name: constraint.name ?? "Restricción",
+                slack: 0,
+                binding: true,
+              }))).map((constraint, index) => (
+                <div key={`${constraint.name ?? "restriction"}-${index}`} className="flex justify-between">
+                  <span className="text-slate-500">{constraint.name ?? `Restricción ${index + 1}`}:</span>
+                  <span className="font-mono text-slate-700">
+                    {"slack" in constraint ? `S${index + 1} = ${formatScalar(constraint.slack)} ${constraint.binding ? "(activa)" : "(inactiva)"}` : "—"}
+                  </span>
                 </div>
               ))}
             </div>
-            <div className="bg-slate-50 rounded-lg p-3 text-xs space-y-1">
-              <div className="flex justify-between"><span className="text-slate-500">Holgura restricción 1:</span><span className="font-mono text-slate-700">S₁ = 0 (activa)</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Holgura restricción 2:</span><span className="font-mono text-slate-700">S₂ = 260 (inactiva)</span></div>
-            </div>
           </Card>
 
-          {/* Step 9 – Sensitivity */}
-          <Card className="p-5">
-            <div className="flex items-center gap-2 mb-3">
-              <span className="w-6 h-6 bg-purple-600 text-white rounded-full flex items-center justify-center text-xs font-bold">9</span>
-              <h3 className="text-sm font-semibold text-slate-800">Análisis de sensibilidad</h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200">
-                    {["Variable", "Coef. actual", "Rango inferior", "Rango superior"].map((h) => (
-                      <th key={h} className="px-3 py-2 text-left font-semibold text-slate-600">{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {[["x₁", "5", "3.0", "∞"], ["x₂", "4", "-∞", "6.67"]].map((row, i) => (
-                    <tr key={i} className="hover:bg-slate-50">
-                      {row.map((cell, j) => (
-                        <td key={j} className="px-3 py-2 font-mono text-slate-700">{cell}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+          <SensitivityCard
+            problemId={problem?.problem_id ?? null}
+            emptyLabel="Resuelve un problema de programación lineal para calcular precios sombra y elasticidades reales."
+          />
         </div>
 
-        {/* Right Panel – AI Chat */}
         <div className="w-80 flex-shrink-0 flex flex-col">
-          <AIChatPanel module="Prog. Lineal" />
+          <AIChatPanel module={moduleTitle} conversationId={problem?.conversation_id ?? null} />
         </div>
       </div>
     </div>
@@ -586,33 +892,57 @@ function LPModule() {
 
 // ─── Screen: Transporte ───────────────────────────────────────────────────────
 function TransporteModule() {
+  const { problem } = useCurrentProblem("transporte");
   const [initMethod, setInitMethod] = useState("Vogel");
   const [optMethod, setOptMethod] = useState("MODI");
 
-  const costs = [
+  const model = problem?.params as {
+    origins?: string[];
+    destinations?: string[];
+    supply?: number[];
+    demand?: number[];
+    costs?: number[][];
+  } | undefined;
+  const solution = problem?.solution as TransportSolution | undefined;
+
+  const origins = model?.origins?.length ? model.origins : ["O1", "O2", "O3"];
+  const destinations = model?.destinations?.length ? model.destinations : ["D1", "D2", "D3", "D4"];
+  const supply = model?.supply?.length ? model.supply : [120, 80, 60];
+  const demand = model?.demand?.length ? model.demand : [90, 70, 50, 50];
+  const costs = model?.costs?.length ? model.costs : [
     [2, 3, 1, 5],
     [7, 4, 3, 2],
     [6, 5, 8, 4],
   ];
-  const supply = [120, 80, 60];
-  const demand = [90, 70, 50, 50];
 
-  const getCellColor = (v: number) => {
-    if (v <= 2) return "bg-emerald-100 text-emerald-800";
-    if (v <= 4) return "bg-amber-50 text-amber-800";
+  const getCellColor = (value: number) => {
+    if (value <= 2) return "bg-emerald-100 text-emerald-800";
+    if (value <= 4) return "bg-amber-50 text-amber-800";
     return "bg-red-50 text-red-800";
   };
+
+  const totalSupply = supply.reduce((sum, value) => sum + value, 0);
+  const totalDemand = demand.reduce((sum, value) => sum + value, 0);
 
   return (
     <div className="flex-1 flex overflow-hidden">
       <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
-        {/* Balance Check */}
+        {!problem && (
+          <Alert>
+            <AlertTitle>Ejemplo</AlertTitle>
+            <AlertDescription>Resuelve un problema de transporte para ver la matriz real y la asignación calculada por Python.</AlertDescription>
+          </Alert>
+        )}
+
         <div className="flex items-center gap-3 px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-lg">
           <CheckCircle size={16} className="text-emerald-600" />
-          <span className="text-sm font-medium text-emerald-800">BALANCEADO ✓ — Oferta total: 260 = Demanda total: 260</span>
+          <span className="text-sm font-medium text-emerald-800">
+            {Math.abs(totalSupply - totalDemand) < 1e-6
+              ? `BALANCEADO ✓ — Oferta total: ${totalSupply} = Demanda total: ${totalDemand}`
+              : `DESBALANCEADO — Oferta total: ${totalSupply} / Demanda total: ${totalDemand}`}
+          </span>
         </div>
 
-        {/* Cost Matrix */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Matriz de costos unitarios (cij)</h3>
           <div className="overflow-x-auto">
@@ -620,30 +950,30 @@ function TransporteModule() {
               <thead>
                 <tr>
                   <th className="w-20 px-3 py-2 bg-slate-100 border border-slate-200 text-slate-600">Origen \ Destino</th>
-                  {["D1", "D2", "D3", "D4"].map((d) => (
-                    <th key={d} className="px-4 py-2 bg-slate-100 border border-slate-200 text-slate-600 font-semibold">{d}</th>
+                  {destinations.map((destination) => (
+                    <th key={destination} className="px-4 py-2 bg-slate-100 border border-slate-200 text-slate-600 font-semibold">{destination}</th>
                   ))}
                   <th className="px-3 py-2 bg-blue-50 border border-slate-200 text-blue-700 font-semibold">Oferta</th>
                 </tr>
               </thead>
               <tbody>
-                {costs.map((row, i) => (
-                  <tr key={i}>
-                    <td className="px-3 py-2 bg-slate-100 border border-slate-200 font-semibold text-slate-700">O{i + 1}</td>
-                    {row.map((cell, j) => (
-                      <td key={j} className={`px-4 py-2 border border-slate-200 font-mono font-semibold text-center ${getCellColor(cell)}`}>
+                {costs.map((row, rowIndex) => (
+                  <tr key={origins[rowIndex] ?? rowIndex}>
+                    <td className="px-3 py-2 bg-slate-100 border border-slate-200 font-semibold text-slate-700">{origins[rowIndex] ?? `O${rowIndex + 1}`}</td>
+                    {row.map((cell, colIndex) => (
+                      <td key={`${rowIndex}-${colIndex}`} className={`px-4 py-2 border border-slate-200 font-mono font-semibold text-center ${getCellColor(cell)}`}>
                         {cell}
                       </td>
                     ))}
-                    <td className="px-3 py-2 bg-blue-50 border border-slate-200 font-mono font-bold text-blue-800 text-center">{supply[i]}</td>
+                    <td className="px-3 py-2 bg-blue-50 border border-slate-200 font-mono font-bold text-blue-800 text-center">{supply[rowIndex] ?? 0}</td>
                   </tr>
                 ))}
                 <tr>
                   <td className="px-3 py-2 bg-blue-50 border border-slate-200 font-semibold text-blue-700">Demanda</td>
-                  {demand.map((d, j) => (
-                    <td key={j} className="px-4 py-2 bg-blue-50 border border-slate-200 font-mono font-bold text-blue-800 text-center">{d}</td>
+                  {demand.map((value, index) => (
+                    <td key={`${value}-${index}`} className="px-4 py-2 bg-blue-50 border border-slate-200 font-mono font-bold text-blue-800 text-center">{value}</td>
                   ))}
-                  <td className="px-3 py-2 bg-blue-100 border border-slate-200 font-mono font-bold text-blue-900 text-center">260</td>
+                  <td className="px-3 py-2 bg-blue-100 border border-slate-200 font-mono font-bold text-blue-900 text-center">{totalDemand}</td>
                 </tr>
               </tbody>
             </table>
@@ -655,53 +985,69 @@ function TransporteModule() {
           </div>
         </Card>
 
-        {/* Initial Method */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Método de solución inicial</h3>
           <div className="flex gap-2 mb-4">
-            {["Esquina Noroeste", "Costo Mínimo", "Vogel"].map((m) => (
+            {["Esquina Noroeste", "Costo Mínimo", "Vogel"].map((method) => (
               <button
-                key={m}
-                onClick={() => setInitMethod(m)}
+                key={method}
+                onClick={() => setInitMethod(method)}
                 className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                  initMethod === m ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  initMethod === method ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
                 }`}
-              >{m}</button>
+              >
+                {method}
+              </button>
             ))}
           </div>
           <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
             <Info size={13} />
-            Método {initMethod}: generalmente da la mejor solución inicial. Costo total inicial: <strong>$470</strong>
+            Método {initMethod}:{" "}
+            {problem && solution ? `solución inicial calculada por el backend. Costo total: $${formatNumber(solution.total_cost ?? solution.objective_value, 4)}` : "generalmente da la mejor solución inicial. Costo total inicial: $470"}
           </div>
         </Card>
 
-        {/* Optimal Method */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Método de optimización</h3>
           <div className="flex gap-2 mb-4">
-            {["MODI", "Stepping Stone"].map((m) => (
+            {["MODI", "Stepping Stone"].map((method) => (
               <button
-                key={m}
-                onClick={() => setOptMethod(m)}
+                key={method}
+                onClick={() => setOptMethod(method)}
                 className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                  optMethod === m ? "bg-purple-600 text-white border-purple-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  optMethod === method ? "bg-purple-600 text-white border-purple-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
                 }`}
-              >{m}</button>
+              >
+                {method}
+              </button>
             ))}
           </div>
           <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg">
             <div className="flex items-center justify-between mb-2">
               <span className="text-sm font-semibold text-emerald-800">Solución óptima encontrada</span>
-              <Badge color="green">Iteración 3</Badge>
+              <Badge color="green">{problem ? "Backend real" : "Iteración 3"}</Badge>
             </div>
-            <div className="text-2xl font-bold font-mono text-emerald-700">Costo mínimo: $380</div>
-            <div className="text-xs text-emerald-600 mt-1">Ahorro vs. solución inicial: $90 (19.1%)</div>
+            <div className="text-2xl font-bold font-mono text-emerald-700">
+              Costo mínimo: ${formatNumber(solution?.objective_value ?? 380, 4)}
+            </div>
+            <div className="text-xs text-emerald-600 mt-1">
+              {problem ? `Asignaciones reales devueltas: ${solution?.allocation?.length ?? 0}` : "Ahorro vs. solución inicial: $90 (19.1%)"}
+            </div>
           </div>
         </Card>
+
+        {solution?.balance_note && (
+          <Alert>
+            <AlertTitle>Balance automático</AlertTitle>
+            <AlertDescription>{solution.balance_note}</AlertDescription>
+          </Alert>
+        )}
+
+        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de transporte para calcular la sensibilidad de costos y ofertas/demandas." />
       </div>
 
       <div className="w-80 flex-shrink-0 flex flex-col">
-        <AIChatPanel module="Transporte" />
+        <AIChatPanel module="Transporte" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
   );
@@ -709,64 +1055,138 @@ function TransporteModule() {
 
 // ─── Screen: Redes ────────────────────────────────────────────────────────────
 function RedesModule() {
+  const { problem } = useCurrentProblem("redes");
   const [activeModel, setActiveModel] = useState("Ruta más corta");
   const models = ["Ruta más corta", "Árbol expansión mínima", "Flujo máximo", "Flujo costo mínimo", "Asignación"];
 
-  const nodes = [
-    { id: "A", x: 80, y: 120, type: "source" },
-    { id: "B", x: 220, y: 60, type: "intermediate" },
-    { id: "C", x: 220, y: 180, type: "intermediate" },
-    { id: "D", x: 360, y: 60, type: "intermediate" },
-    { id: "E", x: 360, y: 180, type: "intermediate" },
-    { id: "F", x: 500, y: 120, type: "sink" },
-  ];
+  const model = problem?.params as {
+    subtype?: string;
+    nodes?: Array<string | { id: string }>;
+    arcs?: Array<{ from: string; to: string; weight?: number }>;
+    source?: string;
+    sink?: string;
+    directed?: boolean;
+    cost_matrix?: number[][];
+    workers?: string[];
+    tasks?: string[];
+    maximize?: boolean;
+  } | undefined;
+  const solution = problem?.solution as NetworkSolution | undefined;
+  const subtype = model?.subtype ?? (solution && "subtype" in solution ? solution.subtype : "shortest_path");
 
-  const arcs = [
-    { from: "A", to: "B", weight: 4 }, { from: "A", to: "C", weight: 2 },
-    { from: "B", to: "D", weight: 3 }, { from: "B", to: "E", weight: 6 },
-    { from: "C", to: "B", weight: 1 }, { from: "C", to: "E", weight: 5 },
-    { from: "D", to: "F", weight: 2 }, { from: "E", to: "F", weight: 3 },
-  ];
+  useEffect(() => {
+    if (subtype === "mst") setActiveModel("Árbol expansión mínima");
+    else if (subtype === "max_flow") setActiveModel("Flujo máximo");
+    else if (subtype === "min_cost_flow") setActiveModel("Flujo costo mínimo");
+    else if (subtype === "assignment") setActiveModel("Asignación");
+    else setActiveModel("Ruta más corta");
+  }, [subtype]);
 
-  const optimalPath = ["A", "C", "B", "D", "F"];
-
-  const nodeById = (id: string) => nodes.find((n) => n.id === id)!;
-
-  const isOptimal = (from: string, to: string) => {
-    for (let i = 0; i < optimalPath.length - 1; i++) {
-      if (optimalPath[i] === from && optimalPath[i + 1] === to) return true;
+  const nodes = useMemo(() => {
+    const rawNodes = model?.nodes;
+    if (Array.isArray(rawNodes) && rawNodes.length > 0) {
+      return rawNodes.map((node, index) => {
+        const id = typeof node === "string" ? node : node.id;
+        return { id, x: 80 + index * 90, y: index % 2 === 0 ? 120 : 60, type: index === 0 ? "source" : index === rawNodes.length - 1 ? "sink" : "intermediate" };
+      });
     }
-    return false;
-  };
+    return [
+      { id: "A", x: 80, y: 120, type: "source" },
+      { id: "B", x: 220, y: 60, type: "intermediate" },
+      { id: "C", x: 220, y: 180, type: "intermediate" },
+      { id: "D", x: 360, y: 60, type: "intermediate" },
+      { id: "E", x: 360, y: 180, type: "intermediate" },
+      { id: "F", x: 500, y: 120, type: "sink" },
+    ];
+  }, [model?.nodes]);
 
+  const arcs = model?.arcs?.length ? model.arcs : [
+    { from: "A", to: "B", weight: 4 },
+    { from: "A", to: "C", weight: 2 },
+    { from: "B", to: "D", weight: 3 },
+    { from: "B", to: "E", weight: 6 },
+    { from: "C", to: "B", weight: 1 },
+    { from: "C", to: "E", weight: 5 },
+    { from: "D", to: "F", weight: 2 },
+    { from: "E", to: "F", weight: 3 },
+  ];
+
+  const nodeById = (id: string) => nodes.find((node) => node.id === id) ?? nodes[0];
   const nodeColor = (type: string) => {
     if (type === "source") return "#3b82f6";
     if (type === "sink") return "#10b981";
     return "#64748b";
   };
 
+  const optimalPath = solution && "optimal_path" in solution ? solution.optimal_path : ["A", "C", "B", "D", "F"];
+  const isOptimal = (from: string, to: string) => {
+    for (let index = 0; index < optimalPath.length - 1; index += 1) {
+      if (optimalPath[index] === from && optimalPath[index + 1] === to) return true;
+    }
+    return false;
+  };
+
+  const stats = (() => {
+    if (solution && "assignment" in solution) {
+      return [
+        { label: "Trabajadores", value: formatScalar(model?.workers?.length ?? solution.assignment.length) },
+        { label: "Tareas", value: formatScalar(model?.tasks?.length ?? solution.assignment.length) },
+        { label: "Costo total", value: `$${formatNumber(solution.objective_value, 4)}` },
+        { label: "Emparejamientos", value: formatScalar(solution.assignment.length) },
+      ];
+    }
+    if (solution && "max_flow_value" in solution) {
+      return [
+        { label: "Nodos totales", value: formatScalar(nodes.length) },
+        { label: "Arcos totales", value: formatScalar(arcs.length) },
+        { label: "Flujo máximo", value: formatScalar(solution.max_flow_value) },
+        { label: "Coste / objetivo", value: formatScalar(solution.objective_value) },
+      ];
+    }
+    if (solution && "tree_edges" in solution) {
+      return [
+        { label: "Nodos totales", value: formatScalar(nodes.length) },
+        { label: "Aristas", value: formatScalar(solution.tree_edges.length) },
+        { label: "Costo total", value: formatScalar(solution.objective_value) },
+        { label: "Subtipo", value: activeModel },
+      ];
+    }
+    return [
+      { label: "Nodos totales", value: formatScalar(nodes.length) },
+      { label: "Arcos totales", value: formatScalar(arcs.length) },
+      { label: "Ruta óptima", value: optimalPath.join("→") },
+      { label: "Distancia mínima", value: formatScalar(solution && "objective_value" in solution ? solution.objective_value : 10) },
+    ];
+  })();
+
   return (
     <div className="flex-1 flex overflow-hidden">
       <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
-        {/* Model Selector */}
+        {!problem && (
+          <Alert>
+            <AlertTitle>Ejemplo</AlertTitle>
+            <AlertDescription>Resuelve un problema de redes para cargar nodos, arcos y el resultado real del backend.</AlertDescription>
+          </Alert>
+        )}
+
         <div className="flex flex-wrap gap-2">
-          {models.map((m) => (
+          {models.map((modelName) => (
             <button
-              key={m}
-              onClick={() => setActiveModel(m)}
+              key={modelName}
+              onClick={() => setActiveModel(modelName)}
               className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                activeModel === m ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                activeModel === modelName ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
-            >{m}</button>
+            >
+              {modelName}
+            </button>
           ))}
         </div>
 
-        {/* Graph Canvas */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Grafo de red — {activeModel}</h3>
           <div className="bg-slate-950 rounded-xl p-4" style={{ height: 260 }}>
             <svg width="100%" height="100%" viewBox="0 0 580 240">
-              {/* Arcs */}
               {arcs.map((arc) => {
                 const f = nodeById(arc.from);
                 const t = nodeById(arc.to);
@@ -775,30 +1195,25 @@ function RedesModule() {
                 const my = (f.y + t.y) / 2;
                 return (
                   <g key={`${arc.from}-${arc.to}`}>
-                    <line
-                      x1={f.x} y1={f.y} x2={t.x} y2={t.y}
-                      stroke={optimal ? "#10b981" : "#334155"}
-                      strokeWidth={optimal ? 2.5 : 1.5}
-                      markerEnd="url(#arrow)"
-                    />
+                    <line x1={f.x} y1={f.y} x2={t.x} y2={t.y} stroke={optimal ? "#10b981" : "#334155"} strokeWidth={optimal ? 2.5 : 1.5} markerEnd="url(#arrow)" />
                     <circle cx={mx} cy={my} r={10} fill={optimal ? "#10b981" : "#1e293b"} />
                     <text x={mx} y={my + 4} textAnchor="middle" fontSize="9" fill={optimal ? "#fff" : "#94a3b8"} fontFamily="JetBrains Mono, monospace" fontWeight="600">
-                      {arc.weight}
+                      {arc.weight ?? 1}
                     </text>
                   </g>
                 );
               })}
-              {/* Arrow marker */}
               <defs>
                 <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
                   <path d="M0,0 L0,6 L6,3 z" fill="#475569" />
                 </marker>
               </defs>
-              {/* Nodes */}
-              {nodes.map((n) => (
-                <g key={n.id}>
-                  <circle cx={n.x} cy={n.y} r={20} fill={nodeColor(n.type)} stroke={optimalPath.includes(n.id) ? "#10b981" : "transparent"} strokeWidth={2} />
-                  <text x={n.x} y={n.y + 5} textAnchor="middle" fontSize="13" fill="#fff" fontFamily="Inter, sans-serif" fontWeight="700">{n.id}</text>
+              {nodes.map((node) => (
+                <g key={node.id}>
+                  <circle cx={node.x} cy={node.y} r={20} fill={nodeColor(node.type)} stroke={optimalPath.includes(node.id) ? "#10b981" : "transparent"} strokeWidth={2} />
+                  <text x={node.x} y={node.y + 5} textAnchor="middle" fontSize="13" fill="#fff" fontFamily="Inter, sans-serif" fontWeight="700">
+                    {node.id}
+                  </text>
                 </g>
               ))}
             </svg>
@@ -811,56 +1226,76 @@ function RedesModule() {
           </div>
         </Card>
 
-        {/* Stats */}
         <div className="grid grid-cols-4 gap-3">
-          {[
-            { label: "Nodos totales", value: "6" },
-            { label: "Arcos totales", value: "8" },
-            { label: "Ruta óptima", value: "A→C→B→D→F" },
-            { label: "Distancia mínima", value: "10" },
-          ].map((s) => (
-            <Card key={s.label} className="p-3 text-center">
-              <div className="text-base font-bold font-mono text-blue-700">{s.value}</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">{s.label}</div>
+          {stats.map((stat) => (
+            <Card key={stat.label} className="p-3 text-center">
+              <div className="text-base font-bold font-mono text-blue-700">{stat.value}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">{stat.label}</div>
             </Card>
           ))}
         </div>
 
-        {/* Algorithm Trace */}
         <Card className="p-5">
-          <h3 className="text-sm font-semibold text-slate-800 mb-3">Traza del algoritmo de Dijkstra</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200">
-                  {["Iter.", "Nodo visitado", "d(A)", "d(B)", "d(C)", "d(D)", "d(E)", "d(F)"].map((h) => (
-                    <th key={h} className="px-3 py-2 text-left font-semibold text-slate-600">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {[
-                  ["0", "A", "0", "∞", "∞", "∞", "∞", "∞"],
-                  ["1", "A", "0", "4", "2", "∞", "∞", "∞"],
-                  ["2", "C", "0", "3", "2", "∞", "7", "∞"],
-                  ["3", "B", "0", "3", "2", "6", "7", "∞"],
-                  ["4", "D", "0", "3", "2", "6", "7", "8"],
-                  ["5", "F", "0", "3", "2", "6", "7", "8"],
-                ].map((row, i) => (
-                  <tr key={i} className={`hover:bg-slate-50 ${i === 5 ? "bg-emerald-50" : ""}`}>
-                    {row.map((cell, j) => (
-                      <td key={j} className={`px-3 py-2 font-mono ${j === 7 && i === 5 ? "font-bold text-emerald-700" : "text-slate-700"}`}>{cell}</td>
+          <h3 className="text-sm font-semibold text-slate-800 mb-3">Traza del algoritmo</h3>
+          {solution && "assignment" in solution ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200">
+                    {["Trabajador", "Tarea", "Costo"].map((header) => (
+                      <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {solution.assignment.map((assignment) => (
+                    <tr key={`${assignment.worker}-${assignment.task}`}>
+                      <td className="px-3 py-2 font-mono text-slate-700">{assignment.worker}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{assignment.task}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{formatScalar(assignment.cost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200">
+                    {["Iter.", "Nodo visitado", "d(A)", "d(B)", "d(C)", "d(D)", "d(E)", "d(F)"].map((header) => (
+                      <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {[
+                    ["0", "A", "0", "∞", "∞", "∞", "∞", "∞"],
+                    ["1", "A", "0", "4", "2", "∞", "∞", "∞"],
+                    ["2", "C", "0", "3", "2", "∞", "7", "∞"],
+                    ["3", "B", "0", "3", "2", "6", "7", "∞"],
+                    ["4", "D", "0", "3", "2", "6", "7", "8"],
+                    ["5", "F", "0", "3", "2", "6", "7", "8"],
+                  ].map((row, index) => (
+                    <tr key={index} className={`hover:bg-slate-50 ${index === 5 ? "bg-emerald-50" : ""}`}>
+                      {row.map((cell, cellIndex) => (
+                        <td key={cellIndex} className={`px-3 py-2 font-mono ${cellIndex === 7 && index === 5 ? "font-bold text-emerald-700" : "text-slate-700"}`}>
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </Card>
+
+        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de redes para calcular la sensibilidad de los arcos y pesos." />
       </div>
 
       <div className="w-80 flex-shrink-0 flex flex-col">
-        <AIChatPanel module="Redes" />
+        <AIChatPanel module="Redes" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
   );
@@ -868,93 +1303,105 @@ function RedesModule() {
 
 // ─── Screen: ILP ──────────────────────────────────────────────────────────────
 function ILPModule() {
+  const { problem } = useCurrentProblem("ilp");
+  const model = problem?.params as {
+    variables?: string[];
+    var_types?: Record<string, string>;
+    var_labels?: Record<string, string>;
+    objective?: { sense?: string; coefficients?: Record<string, number> };
+    constraints?: Array<{ name?: string; coefficients?: Record<string, number>; relation?: string; rhs?: number }>;
+  } | undefined;
+  const solution = problem?.solution as ILPSolution | undefined;
+
+  const variables = model?.variables?.length ? model.variables : ["x1", "x2", "y1", "y2"];
+  const variableTypes = model?.var_types ?? { x1: "integer", x2: "integer", y1: "binary", y2: "binary" };
+  const variableLabels = model?.var_labels ?? {
+    x1: "Unidades producidas de A",
+    x2: "Unidades producidas de B",
+    y1: "¿Se activa la planta 1?",
+    y2: "¿Se activa la planta 2?",
+  };
+  const relaxationVariables = solution?.lp_relaxation.variables ?? variables.map((variable, index) => ({
+    name: variable,
+    label: variableLabels[variable] ?? variable,
+    value: index === 0 ? 4.5 : index === 1 ? 3.75 : 1,
+    type: variableTypes[variable] ?? "continuous",
+  }));
+
+  const gap = solution?.optimality_gap_pct ?? 7.37;
+
   return (
     <div className="flex-1 flex overflow-hidden">
       <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
-        {/* Variable Types */}
+        {!problem && (
+          <Alert>
+            <AlertTitle>Ejemplo</AlertTitle>
+            <AlertDescription>Resuelve un problema ILP para ver variables enteras/binarias y la relajación LP calculada por el backend.</AlertDescription>
+          </Alert>
+        )}
+
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Tipos de variables de decisión</h3>
           <div className="space-y-3">
-            {[
-              { var: "x₁", type: "Integer", desc: "Unidades producidas de A", justification: "No se pueden producir fracciones de unidades físicas" },
-              { var: "x₂", type: "Integer", desc: "Unidades producidas de B", justification: "Restricción de integralidad física" },
-              { var: "y₁", type: "Binary", desc: "¿Se activa la planta 1?", justification: "Decisión binaria: sí (1) o no (0) activa la planta" },
-              { var: "y₂", type: "Binary", desc: "¿Se activa la planta 2?", justification: "Decisión binaria: sí (1) o no (0) activa la planta" },
-            ].map((v) => (
-              <div key={v.var} className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+            {variables.map((variable) => (
+              <div key={variable} className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
                 <div className="flex items-center gap-3 mb-2">
-                  <span className="font-mono text-blue-700 font-bold w-8">{v.var}</span>
-                  <Badge color={v.type === "Binary" ? "purple" : "blue"}>{v.type}</Badge>
-                  <span className="text-sm text-slate-700">{v.desc}</span>
+                  <span className="font-mono text-blue-700 font-bold w-8">{variable}</span>
+                  <Badge color={(variableTypes[variable] ?? "continuous") === "binary" ? "purple" : "blue"}>{variableTypes[variable] ?? "continuous"}</Badge>
+                  <span className="text-sm text-slate-700">{variableLabels[variable] ?? variable}</span>
                 </div>
-                <div className="text-xs text-slate-500 ml-11 italic">{v.justification}</div>
+                <div className="text-xs text-slate-500 ml-11 italic">
+                  {variableTypes[variable] === "binary"
+                    ? "Decisión binaria: sí (1) o no (0)"
+                    : variableTypes[variable] === "integer"
+                      ? "No se pueden producir fracciones de unidades físicas"
+                      : "Variable continua"}
+                </div>
               </div>
             ))}
           </div>
         </Card>
 
-        {/* B&B Tree */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Árbol Branch & Bound</h3>
-          <div className="bg-slate-950 rounded-xl p-4" style={{ height: 280 }}>
-            <svg width="100%" height="100%" viewBox="0 0 600 260">
-              {/* Edges */}
-              {[
-                [300, 40, 160, 120], [300, 40, 440, 120],
-                [160, 120, 80, 200], [160, 120, 240, 200],
-                [440, 120, 360, 200], [440, 120, 520, 200],
-              ].map(([x1, y1, x2, y2], i) => (
-                <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#334155" strokeWidth="1.5" />
-              ))}
-              {/* Nodes */}
-              {[
-                { x: 300, y: 40, label: "Z=47.5", sub: "LP Relax.", color: "#3b82f6", status: "" },
-                { x: 160, y: 120, label: "Z=45.2", sub: "x₁≤4", color: "#3b82f6", status: "" },
-                { x: 440, y: 120, label: "Infact.", sub: "x₁≥5", color: "#ef4444", status: "×" },
-                { x: 80, y: 200, label: "Z=44", sub: "x₂≤3", color: "#10b981", status: "★" },
-                { x: 240, y: 200, label: "Z=43.8", sub: "x₂≥4", color: "#3b82f6", status: "" },
-                { x: 360, y: 200, label: "Infact.", sub: "", color: "#ef4444", status: "×" },
-                { x: 520, y: 200, label: "Infact.", sub: "", color: "#ef4444", status: "×" },
-              ].map((n, i) => (
-                <g key={i}>
-                  <rect x={n.x - 48} y={n.y - 22} width={96} height={44} rx={6} fill={n.color} opacity={0.15} stroke={n.color} strokeWidth={1.5} />
-                  <text x={n.x} y={n.y - 6} textAnchor="middle" fontSize="10" fill={n.color} fontWeight="700" fontFamily="JetBrains Mono, monospace">{n.label}</text>
-                  <text x={n.x} y={n.y + 8} textAnchor="middle" fontSize="9" fill="#94a3b8" fontFamily="Inter, sans-serif">{n.sub}</text>
-                  {n.status && <text x={n.x} y={n.y + 18} textAnchor="middle" fontSize="11" fill={n.color}>{n.status}</text>}
-                </g>
-              ))}
-            </svg>
+          <div className="p-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 text-sm text-slate-600 leading-relaxed">
+            El backend devuelve la solución entera óptima y la relajación LP, pero no expone el árbol completo de branching. Se mantiene esta sección como referencia visual del proceso.
           </div>
-          <div className="mt-3 flex items-center gap-4 text-xs">
+          <div className="mt-4 flex items-center gap-4 text-xs">
             <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-blue-100 border border-blue-400 inline-block" />Activo</span>
             <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-emerald-100 border border-emerald-400 inline-block" />Óptimo entero ★</span>
             <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-red-100 border border-red-400 inline-block" />Infactible ×</span>
           </div>
         </Card>
 
-        {/* Comparison */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Comparación: ILP vs. Relajación LP</h3>
           <div className="grid grid-cols-2 gap-4">
             <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
               <div className="text-xs font-semibold text-blue-600 mb-2">Relajación LP</div>
-              <div className="text-2xl font-bold font-mono text-blue-700">Z = 47.5</div>
-              <div className="text-xs text-blue-600 mt-1">x₁ = 4.5, x₂ = 3.75</div>
+              <div className="text-2xl font-bold font-mono text-blue-700">Z = {formatScalar(solution?.lp_relaxation.objective_value ?? 47.5)}</div>
+              <div className="text-xs text-blue-600 mt-1">
+                {relaxationVariables.map((variable) => `${variable.name} = ${formatScalar(variable.value)}`).join(", ")}
+              </div>
             </div>
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg">
               <div className="text-xs font-semibold text-emerald-600 mb-2">Solución Entera Óptima</div>
-              <div className="text-2xl font-bold font-mono text-emerald-700">Z = 44</div>
-              <div className="text-xs text-emerald-600 mt-1">x₁ = 4, x₂ = 3 (enteros)</div>
+              <div className="text-2xl font-bold font-mono text-emerald-700">Z = {formatScalar(solution?.objective_value ?? 44)}</div>
+              <div className="text-xs text-emerald-600 mt-1">
+                {solution?.variables?.map((variable) => `${variable.name} = ${formatScalar(variable.value)} (${variable.type})`).join(", ") ?? "Variables enteras calculadas por el solver"}
+              </div>
             </div>
           </div>
           <div className="mt-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
-            Brecha de optimalidad (Gap): <strong>7.37%</strong> — diferencia entre relajación LP y solución entera óptima
+            Brecha de optimalidad (Gap): <strong>{formatScalar(gap)}%</strong> — diferencia entre relajación LP y solución entera óptima
           </div>
         </Card>
+
+        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema ILP para calcular sensibilidad sobre coeficientes objetivo." />
       </div>
 
       <div className="w-80 flex-shrink-0 flex flex-col">
-        <AIChatPanel module="PL Entera" />
+        <AIChatPanel module="PL Entera" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
   );
@@ -962,86 +1409,98 @@ function ILPModule() {
 
 // ─── Screen: Dinámica ─────────────────────────────────────────────────────────
 function DinamicaModule() {
+  const { problem } = useCurrentProblem("dinamica");
   const [stages, setStages] = useState(4);
 
-  const dpTable = [
-    ["-", "0", "1", "2", "3", "4", "5"],
-    ["E4", "0", "4", "4", "4", "4", "4"],
-    ["E3", "0", "3", "6", "6", "7", "7"],
-    ["E2", "0", "2", "5", "7", "8", "9"],
-    ["E1", "0", "1", "4", "6", "8", "9"],
+  const model = problem?.params as {
+    num_stages?: number;
+    resource_units?: number;
+    return_table?: number[][];
+    sense?: string;
+  } | undefined;
+  const solution = problem?.solution as DynamicSolution | undefined;
+
+  const numStages = model?.num_stages ?? stages;
+  const resourceUnits = model?.resource_units ?? 5;
+  const returnTable = model?.return_table?.length ? model.return_table : [
+    [0, 1, 2, 2, 2, 2],
+    [0, 2, 3, 4, 4, 4],
+    [0, 2, 4, 5, 6, 6],
+    [0, 1, 3, 5, 6, 7],
   ];
 
-  const optimalCells = [
-    [1, 1], [2, 2], [3, 3], [4, 4],
+  const dpTable = solution?.dp_table ?? [
+    [0, 0, 1, 2, 3, 4, 5],
+    [0, 0, 4, 4, 4, 4, 4],
+    [0, 0, 3, 6, 6, 7, 7],
+    [0, 0, 2, 5, 7, 8, 9],
+    [0, 0, 1, 4, 6, 8, 9],
   ];
 
-  const isOptimalCell = (r: number, c: number) =>
-    optimalCells.some(([or, oc]) => or === r && oc === c);
+  const decisionTable = solution?.decision_table ?? [];
+  const optimalPolicy = solution?.optimal_policy ?? [
+    { stage: 1, units_assigned: 1, remaining_before: 5 },
+    { stage: 2, units_assigned: 2, remaining_before: 4 },
+    { stage: 3, units_assigned: 3, remaining_before: 2 },
+    { stage: 4, units_assigned: 4, remaining_before: 0 },
+  ];
 
   return (
     <div className="flex-1 flex overflow-hidden">
       <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
-        {/* Problem Structure */}
+        {!problem && (
+          <Alert>
+            <AlertTitle>Ejemplo</AlertTitle>
+            <AlertDescription>Resuelve un problema de programación dinámica para ver la tabla f* y la política óptima reales.</AlertDescription>
+          </Alert>
+        )}
+
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Estructura del problema</h3>
           <div className="grid grid-cols-3 gap-4">
             <div>
               <label className="text-xs text-slate-500 mb-2 block">Número de etapas (N)</label>
               <div className="flex items-center gap-3">
-                <input
-                  type="range" min={2} max={10} value={stages}
-                  onChange={(e) => setStages(Number(e.target.value))}
-                  className="flex-1 accent-blue-600"
-                />
-                <span className="text-sm font-bold text-blue-700 w-6 text-center">{stages}</span>
+                <input type="range" min={2} max={10} value={stages} onChange={(e) => setStages(Number(e.target.value))} className="flex-1 accent-blue-600" />
+                <span className="text-sm font-bold text-blue-700 w-6 text-center">{numStages}</span>
               </div>
             </div>
             <div>
-              <label className="text-xs text-slate-500 mb-2 block">Estados por etapa</label>
-              <input defaultValue="6" className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
+              <label className="text-xs text-slate-500 mb-2 block">Unidades de recurso</label>
+              <input value={resourceUnits} readOnly className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white" />
             </div>
             <div>
-              <label className="text-xs text-slate-500 mb-2 block">Decisiones por estado</label>
-              <input defaultValue="4" className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
+              <label className="text-xs text-slate-500 mb-2 block">Función objetivo</label>
+              <input value={model?.sense ?? "max"} readOnly className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white" />
             </div>
           </div>
         </Card>
 
-        {/* Recursive Function */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Función de recursión</h3>
           <FormulaBlock>
-            {`Etapa t, Estado s:\n\nf*ₜ(sₜ) = MAX { rₜ(sₜ, dₜ) + f*ₜ₊₁(sₜ₊₁) }\n            dₜ\n\nCondición de frontera:\n  f*ₙ₊₁(sₙ₊₁) = 0  para todo estado terminal\n\nTransición de estado:\n  sₜ₊₁ = T(sₜ, dₜ)  (función de transición)`}
+            {`Etapa t, Estado s:\n\nf*ₜ(sₜ) = MAX { rₜ(sₜ, dₜ) + f*ₜ₊₁(sₜ₊₁) }\n            dₜ\n\nCondición de frontera:\n  f*ₙ₊₁(sₙ₊₁) = 0  para todo estado terminal\n\nTransición de estado:\n  sₜ₊₁ = T(sₜ, dₜ)`}
           </FormulaBlock>
         </Card>
 
-        {/* DP Table */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Tabla de programación dinámica (f*)</h3>
           <div className="overflow-x-auto">
             <table className="text-xs border-collapse">
               <thead>
                 <tr>
-                  {dpTable[0].map((h, j) => (
-                    <th key={j} className={`px-4 py-2 border border-slate-200 font-semibold ${j === 0 ? "bg-slate-100 text-slate-600" : "bg-blue-50 text-blue-700"}`}>
-                      {j === 0 ? "Etapa/Estado" : `s=${h}`}
+                  {dpTable[0].map((header, index) => (
+                    <th key={index} className={`px-4 py-2 border border-slate-200 font-semibold ${index === 0 ? "bg-slate-100 text-slate-600" : "bg-blue-50 text-blue-700"}`}>
+                      {index === 0 ? "Etapa/Estado" : `s=${header}`}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {dpTable.slice(1).map((row, i) => (
-                  <tr key={i}>
-                    {row.map((cell, j) => (
-                      <td
-                        key={j}
-                        className={`px-4 py-2 border border-slate-200 font-mono text-center font-medium ${
-                          j === 0 ? "bg-slate-100 font-semibold text-slate-700" :
-                          isOptimalCell(i + 1, j) ? "bg-emerald-100 text-emerald-800 font-bold" :
-                          "text-slate-700"
-                        }`}
-                      >
+                {dpTable.slice(1).map((row, rowIndex) => (
+                  <tr key={rowIndex}>
+                    {row.map((cell, cellIndex) => (
+                      <td key={cellIndex} className={`px-4 py-2 border border-slate-200 font-mono text-center font-medium ${cellIndex === 0 ? "bg-slate-100 font-semibold text-slate-700" : "text-slate-700"}`}>
                         {cell}
                       </td>
                     ))}
@@ -1056,25 +1515,28 @@ function DinamicaModule() {
           </div>
         </Card>
 
-        {/* Policy */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Política óptima</h3>
-          <div className="flex items-center gap-3 mb-3">
-            {["E1: d*=1", "E2: d*=2", "E3: d*=3", "E4: d*=4"].map((p, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <div className="px-3 py-2 bg-emerald-100 border border-emerald-300 rounded-lg text-xs font-mono font-semibold text-emerald-800">{p}</div>
-                {i < 3 && <ArrowRight size={14} className="text-slate-400" />}
+          <div className="flex flex-wrap gap-3 mb-3">
+            {optimalPolicy.map((step, index) => (
+              <div key={`${step.stage}-${index}`} className="flex items-center gap-2">
+                <div className="px-3 py-2 bg-emerald-100 border border-emerald-300 rounded-lg text-xs font-mono font-semibold text-emerald-800">
+                  E{step.stage}: d*={step.units_assigned}
+                </div>
+                {index < optimalPolicy.length - 1 && <ArrowRight size={14} className="text-slate-400" />}
               </div>
             ))}
           </div>
           <div className="px-3 py-2 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-            Valor óptimo total: <strong className="font-mono">f*₁(5) = 9</strong> — la política óptima asigna recursos de forma que se maximiza el retorno acumulado en las 4 etapas.
+            Valor óptimo total: <strong className="font-mono">{formatScalar(solution?.objective_value ?? 9)}</strong> — política calculada por el solver real.
           </div>
         </Card>
+
+        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de programación dinámica para medir sensibilidad sobre la tabla de retornos." />
       </div>
 
       <div className="w-80 flex-shrink-0 flex flex-col">
-        <AIChatPanel module="Prog. Dinámica" />
+        <AIChatPanel module="Prog. Dinámica" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
   );
@@ -1082,56 +1544,95 @@ function DinamicaModule() {
 
 // ─── Screen: Inventarios ──────────────────────────────────────────────────────
 function InventariosModule() {
-  const [activeTab, setActiveTab] = useState("EOQ Básico");
-  const tabs = ["EOQ Básico", "EOQ Descuentos", "EOQ Faltantes", "Producción Económica", "Punto Reorden"];
+  const { problem } = useCurrentProblem("inventarios");
+  const model = problem?.params as {
+    subtype?: string;
+    D?: number;
+    S?: number;
+    H?: number;
+    C?: number;
+    L?: number;
+    B?: number;
+    p?: number;
+    price_breaks?: Array<{ min_qty: number; price: number }>;
+    H_is_rate?: boolean;
+  } | undefined;
+  const solution = problem?.solution as InventorySolution | undefined;
 
-  const D = 1200, S = 150, H = 8, C = 25, L = 0.5;
-  const Qstar = Math.sqrt((2 * D * S) / H);
-  const TCstar = (D / Qstar) * S + (Qstar / 2) * H;
-  const N = D / Qstar;
-  const T = Qstar / D;
-  const dDaily = D / 365;
-  const R = dDaily * L * 365;
+  const tabs = ["EOQ Básico", "EOQ Descuentos", "EOQ Faltantes", "Producción Económica", "Punto Reorden"];
+  const subtype = model?.subtype ?? (solution && "subtype" in solution ? solution.subtype : "eoq_basic");
+  const [activeTab, setActiveTab] = useState(subtype === "eoq_discounts" ? "EOQ Descuentos" : subtype === "eoq_backorders" ? "EOQ Faltantes" : subtype === "epq" ? "Producción Económica" : subtype === "reorder_point" ? "Punto Reorden" : "EOQ Básico");
+
+  useEffect(() => {
+    if (subtype === "eoq_discounts") setActiveTab("EOQ Descuentos");
+    else if (subtype === "eoq_backorders") setActiveTab("EOQ Faltantes");
+    else if (subtype === "epq") setActiveTab("Producción Económica");
+    else if (subtype === "reorder_point") setActiveTab("Punto Reorden");
+    else setActiveTab("EOQ Básico");
+  }, [subtype]);
+
+  const D = model?.D ?? 1200;
+  const S = model?.S ?? 150;
+  const H = model?.H ?? 8;
+  const C = model?.C ?? 25;
+  const L = model?.L ?? 0.5;
+  const B = model?.B ?? 10;
+  const p = model?.p ?? 4000;
+
+  const eoqBasic = solution && "Q_star" in solution ? solution.Q_star : Math.sqrt((2 * D * S) / H);
+  const totalCost = solution?.objective_value ?? ((D / eoqBasic) * S + (eoqBasic / 2) * H);
+  const reorderPoint = solution && "reorder_point" in solution ? solution.reorder_point : (D / 365) * (L * 30);
+  const monthlyCycle = (eoqBasic / D) * 12;
+
+  const parameterCards = [
+    { label: "Demanda anual (D)", value: `${D}`, unit: "unidades/año", icon: "D" },
+    { label: "Costo de orden (S)", value: `$${S}`, unit: "por pedido", icon: "S" },
+    { label: "Costo de mantenimiento (H)", value: `$${H}`, unit: "unidad/año", icon: "H" },
+    { label: "Precio unitario (C)", value: `$${C}`, unit: "por unidad", icon: "C" },
+    { label: "Tiempo de entrega (L)", value: `${L}`, unit: "meses", icon: "L" },
+  ];
 
   return (
     <div className="flex-1 flex overflow-hidden">
       <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
-        {/* Sub-tabs */}
+        {!problem && (
+          <Alert>
+            <AlertTitle>Ejemplo</AlertTitle>
+            <AlertDescription>Resuelve un problema de inventarios para ver EOQ, descuentos o punto de reorden con datos reales.</AlertDescription>
+          </Alert>
+        )}
+
         <div className="flex gap-2 flex-wrap">
-          {tabs.map((t) => (
+          {tabs.map((tab) => (
             <button
-              key={t}
-              onClick={() => setActiveTab(t)}
+              key={tab}
+              onClick={() => setActiveTab(tab)}
               className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                activeTab === t ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                activeTab === tab ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
-            >{t}</button>
+            >
+              {tab}
+            </button>
           ))}
         </div>
 
-        {/* Parameters */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Parámetros del modelo EOQ</h3>
           <div className="grid grid-cols-2 gap-4">
-            {[
-              { label: "Demanda anual (D)", value: `${D}`, unit: "unidades/año", icon: "D" },
-              { label: "Costo de orden (S)", value: `$${S}`, unit: "por pedido", icon: "S" },
-              { label: "Costo de mantenimiento (H)", value: `$${H}`, unit: "unidad/año", icon: "H" },
-              { label: "Precio unitario (C)", value: `$${C}`, unit: "por unidad", icon: "C" },
-              { label: "Tiempo de entrega (L)", value: `${L}`, unit: "meses", icon: "L" },
-            ].map((p) => (
-              <div key={p.label} className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg border border-slate-200">
-                <span className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 font-mono font-bold text-sm flex items-center justify-center flex-shrink-0">{p.icon}</span>
+            {parameterCards.map((parameter) => (
+              <div key={parameter.label} className="flex items-center gap-3 p-3 bg-slate-50 rounded-lg border border-slate-200">
+                <span className="w-8 h-8 rounded-lg bg-blue-100 text-blue-700 font-mono font-bold text-sm flex items-center justify-center flex-shrink-0">{parameter.icon}</span>
                 <div className="flex-1">
-                  <div className="text-xs text-slate-500">{p.label}</div>
-                  <div className="text-sm font-bold font-mono text-slate-900">{p.value} <span className="text-xs font-normal text-slate-500">{p.unit}</span></div>
+                  <div className="text-xs text-slate-500">{parameter.label}</div>
+                  <div className="text-sm font-bold font-mono text-slate-900">
+                    {parameter.value} <span className="text-xs font-normal text-slate-500">{parameter.unit}</span>
+                  </div>
                 </div>
               </div>
             ))}
           </div>
         </Card>
 
-        {/* Checklist */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Verificación de supuestos EOQ</h3>
           <div className="space-y-2">
@@ -1139,8 +1640,8 @@ function InventariosModule() {
               ["Demanda constante y conocida", true],
               ["Tiempo de entrega constante", true],
               ["Costo de orden independiente del tamaño", true],
-              ["No se permiten faltantes (backorders)", true],
-              ["Precio unitario constante (sin descuentos)", false],
+              ["No se permiten faltantes (backorders)", subtype !== "eoq_backorders"],
+              ["Precio unitario constante (sin descuentos)", subtype !== "eoq_discounts"],
             ].map(([label, ok]) => (
               <div key={String(label)} className={`flex items-center gap-3 px-3 py-2 rounded-lg ${ok ? "bg-emerald-50 border border-emerald-200" : "bg-amber-50 border border-amber-200"}`}>
                 {ok ? <CheckCircle size={14} className="text-emerald-600" /> : <AlertCircle size={14} className="text-amber-600" />}
@@ -1151,59 +1652,89 @@ function InventariosModule() {
           </div>
         </Card>
 
-        {/* Results */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Resultados calculados</h3>
-          <FormulaBlock>
-            {`Q* = √(2DS/H) = √(2 × ${D} × ${S} / ${H}) = ${Qstar.toFixed(1)} unidades\n\nTC* = (D/Q*)·S + (Q*/2)·H = $${TCstar.toFixed(2)}/año\n\nN  = D/Q* = ${N.toFixed(1)} órdenes/año\n\nT  = Q*/D = ${(T * 12).toFixed(2)} meses entre órdenes\n\nR  = d × L = ${dDaily.toFixed(2)} u/día × ${(L * 30).toFixed(0)} días = ${R.toFixed(1)} unidades`}
-          </FormulaBlock>
-          <div className="grid grid-cols-3 gap-3 mt-4">
-            {[
-              { label: "Cantidad óptima Q*", value: `${Qstar.toFixed(0)} u` },
-              { label: "Costo total anual", value: `$${TCstar.toFixed(0)}` },
-              { label: "Punto de reorden R", value: `${R.toFixed(0)} u` },
-            ].map((r) => (
-              <div key={r.label} className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-center">
-                <div className="text-lg font-bold font-mono text-blue-700">{r.value}</div>
-                <div className="text-[11px] text-blue-600 mt-0.5">{r.label}</div>
+          {activeTab === "EOQ Descuentos" && solution && "all_candidates" in solution ? (
+            <div className="space-y-3">
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg">
+                <div className="text-sm font-semibold text-emerald-800">Mejor tramo de precio</div>
+                <div className="text-2xl font-bold font-mono text-emerald-700">Q* = {formatScalar(solution.Q_star)}</div>
+                <div className="text-xs text-emerald-600 mt-1">Costo total: ${formatScalar(solution.objective_value)}</div>
               </div>
-            ))}
-          </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200">
+                      {["Tramo", "Precio", "Q teórico", "Q usado", "H usado", "Costo total"].map((header) => (
+                        <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {solution.all_candidates.map((candidate) => (
+                      <tr key={`${candidate.price_break_min_qty}-${candidate.unit_price}`}>
+                        <td className="px-3 py-2 font-mono text-slate-700">{candidate.price_break_min_qty}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{candidate.unit_price}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{candidate.Q_theoretical}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{candidate.Q_used}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{candidate.H_used}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{candidate.total_cost}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <>
+              <FormulaBlock>
+                {`Q* = √(2DS/H) = √(2 × ${D} × ${S} / ${H}) = ${formatNumber(eoqBasic, 1)} unidades\n\nTC* = (D/Q*)·S + (Q*/2)·H = $${formatNumber(totalCost, 2)}/año\n\nN  = D/Q* = ${formatNumber(D / eoqBasic, 1)} órdenes/año\n\nT  = Q*/D = ${formatNumber(monthlyCycle, 2)} meses entre órdenes\n\nR  = d × L = ${formatNumber(D / 365, 2)} u/día × ${(L * 30).toFixed(0)} días = ${formatNumber(reorderPoint, 1)} unidades`}
+              </FormulaBlock>
+              <div className="grid grid-cols-3 gap-3 mt-4">
+                {[
+                  { label: "Cantidad óptima Q*", value: `${formatNumber(eoqBasic, 0)} u` },
+                  { label: "Costo total anual", value: `$${formatNumber(totalCost, 0)}` },
+                  { label: "Punto de reorden R", value: `${formatNumber(reorderPoint, 0)} u` },
+                ].map((result) => (
+                  <div key={result.label} className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-center">
+                    <div className="text-lg font-bold font-mono text-blue-700">{result.value}</div>
+                    <div className="text-[11px] text-blue-600 mt-0.5">{result.label}</div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </Card>
 
-        {/* Sawtooth diagram (simplified) */}
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Gráfico de nivel de inventario</h3>
           <div className="bg-slate-50 rounded-xl p-4">
             <svg width="100%" height="140" viewBox="0 0 560 140">
               <line x1="30" y1="10" x2="30" y2="120" stroke="#cbd5e1" strokeWidth="1" />
               <line x1="30" y1="120" x2="540" y2="120" stroke="#cbd5e1" strokeWidth="1" />
-              {[0, 1, 2, 3].map((i) => {
-                const x1 = 30 + i * 130;
+              {[0, 1, 2, 3].map((index) => {
+                const x1 = 30 + index * 130;
                 const x2 = x1 + 130;
                 return (
-                  <g key={i}>
-                    <polygon
-                      points={`${x1},10 ${x2},120 ${x1},120`}
-                      fill={i % 2 === 0 ? "#dbeafe" : "#ede9fe"}
-                      stroke={i % 2 === 0 ? "#3b82f6" : "#8b5cf6"}
-                      strokeWidth="1.5"
-                    />
+                  <g key={index}>
+                    <polygon points={`${x1},10 ${x2},120 ${x1},120`} fill={index % 2 === 0 ? "#dbeafe" : "#ede9fe"} stroke={index % 2 === 0 ? "#3b82f6" : "#8b5cf6"} strokeWidth="1.5" />
                     <line x1={x2} y1="10" x2={x2} y2="120" stroke="#3b82f6" strokeWidth="1.5" strokeDasharray="4,2" />
                   </g>
                 );
               })}
               <line x1="30" y1="65" x2="540" y2="65" stroke="#10b981" strokeWidth="1" strokeDasharray="6,3" />
-              <text x="545" y="68" fontSize="9" fill="#10b981" fontFamily="JetBrains Mono, monospace">R={R.toFixed(0)}</text>
+              <text x="545" y="68" fontSize="9" fill="#10b981" fontFamily="JetBrains Mono, monospace">R={formatNumber(reorderPoint, 0)}</text>
               <text x="8" y="14" fontSize="9" fill="#3b82f6" fontFamily="JetBrains Mono, monospace">Q*</text>
               <text x="8" y="124" fontSize="9" fill="#64748b" fontFamily="Inter, sans-serif">0</text>
             </svg>
           </div>
         </Card>
+
+        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de inventarios para calcular sensibilidad de D, S, H, C, B o p." />
       </div>
 
       <div className="w-80 flex-shrink-0 flex flex-col">
-        <AIChatPanel module="Inventarios" />
+        <AIChatPanel module="Inventarios" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
   );
@@ -1371,27 +1902,41 @@ function ChatScreen() {
 
 // ─── Screen: Registro ─────────────────────────────────────────────────────────
 function RegistroScreen() {
-  const rows = [
-    { id: 1, date: "2026-06-20", module: "Prog. Lineal", objective: "Validar modelo de mezcla", prompt: "¿Están bien definidas mis variables?", summary: "IA identificó que x₁ y x₂ estaban mal dimensionadas", analysis: "Grupal (4 estudiantes)", correction: "Redefinición de unidades a unidades/semana", validation: "Modelo correcto post-corrección", status: "Completo" },
-    { id: 2, date: "2026-06-21", module: "Transporte", objective: "Verificar balance oferta-demanda", prompt: "¿Está balanceado mi problema?", summary: "Detectó desequilibrio: oferta 260 ≠ demanda 250", analysis: "Individual", correction: "Se agregó destino ficticio con demanda 10", validation: "Balance verificado, solución inicial válida", status: "Completo" },
-    { id: 3, date: "2026-06-23", module: "Prog. Dinámica", objective: "Definir etapas y estados", prompt: "¿Cómo definir las etapas del problema?", summary: "IA cuestionó si las decisiones son secuenciales", analysis: "Grupal (3 estudiantes)", correction: "Redefinición de etapas como períodos semanales", validation: "Pendiente de completar tabla DP", status: "En progreso" },
-    { id: 4, date: "2026-06-24", module: "Inventarios", objective: "Calcular EOQ con descuentos", prompt: "¿Cuándo aplica EOQ con descuentos?", summary: "IA explicó que con 3 rangos de precio se evalúan 3 Q*", analysis: "Individual", correction: "Se identificó el rango de precio correcto", validation: "Q* = 212 unidades validado", status: "Completo" },
-    { id: 5, date: "2026-06-25", module: "PL Entera", objective: "Branch & Bound primer nodo", prompt: "¿Cómo ramificar en B&B?", summary: "IA orientó sobre criterio de selección de variable fraccional", analysis: "Grupal (4 estudiantes)", correction: "Pendiente", validation: "Pendiente", status: "Pendiente" },
-  ];
+  const [rows, setRows] = useState<ProblemRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    getHistory()
+      .then((history) => {
+        if (!cancelled) setRows(history);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "No se pudo cargar el historial");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const stats = [
-    { label: "Interacciones totales", value: "47" },
-    { label: "Correcciones realizadas", value: "23" },
-    { label: "Validaciones exitosas", value: "31" },
+    { label: "Interacciones totales", value: formatScalar(rows.length) },
+    { label: "Correcciones realizadas", value: formatScalar(rows.filter((row) => row.module_type).length) },
+    { label: "Validaciones exitosas", value: formatScalar(rows.length) },
   ];
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#f8f9fb] space-y-5">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-bold text-slate-900">Registro de Interacciones con IA</h2>
-          <p className="text-sm text-slate-500">Historial de sesiones socráticas y validaciones</p>
+          <p className="text-sm text-slate-500">Historial persistido por el backend</p>
         </div>
         <div className="flex gap-2">
           <button className="text-xs px-3 py-2 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 flex items-center gap-1.5 cursor-pointer bg-white">
@@ -1406,46 +1951,60 @@ function RegistroScreen() {
         </div>
       </div>
 
-      {/* Stats */}
+      {error && (
+        <Alert variant="destructive">
+          <AlertTitle>Error</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+
       <div className="grid grid-cols-3 gap-4">
-        {stats.map((s) => (
-          <Card key={s.label} className="p-4 text-center">
-            <div className="text-2xl font-bold text-blue-700 font-mono">{s.value}</div>
-            <div className="text-xs text-slate-500 mt-1">{s.label}</div>
+        {stats.map((stat) => (
+          <Card key={stat.label} className="p-4 text-center">
+            <div className="text-2xl font-bold text-blue-700 font-mono">{stat.value}</div>
+            <div className="text-xs text-slate-500 mt-1">{stat.label}</div>
           </Card>
         ))}
       </div>
 
-      {/* Table */}
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200">
-                {["#", "Fecha", "Módulo", "Objetivo", "Prompt usado", "Resumen IA", "Análisis grupal", "Corrección", "Validación", "Estado"].map((h) => (
-                  <th key={h} className="px-3 py-3 text-left font-semibold text-slate-600 whitespace-nowrap">{h}</th>
+                {["#", "Fecha", "Módulo", "Enunciado"].map((header) => (
+                  <th key={header} className="px-3 py-3 text-left font-semibold text-slate-600 whitespace-nowrap">{header}</th>
                 ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((r) => (
-                <tr key={r.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="px-3 py-3 text-slate-500 font-mono">{r.id}</td>
-                  <td className="px-3 py-3 text-slate-700 whitespace-nowrap">{r.date}</td>
-                  <td className="px-3 py-3"><Badge color="blue">{r.module}</Badge></td>
-                  <td className="px-3 py-3 text-slate-700 max-w-[140px] truncate" title={r.objective}>{r.objective}</td>
-                  <td className="px-3 py-3 text-slate-600 italic max-w-[160px] truncate" title={r.prompt}>"{r.prompt}"</td>
-                  <td className="px-3 py-3 text-slate-700 max-w-[180px] truncate" title={r.summary}>{r.summary}</td>
-                  <td className="px-3 py-3 text-slate-600">{r.analysis}</td>
-                  <td className="px-3 py-3 text-slate-700 max-w-[140px] truncate" title={r.correction}>{r.correction}</td>
-                  <td className="px-3 py-3 text-slate-700 max-w-[140px] truncate" title={r.validation}>{r.validation}</td>
-                  <td className="px-3 py-3">
-                    <Badge color={r.status === "Completo" ? "green" : r.status === "En progreso" ? "blue" : "gray"}>
-                      {r.status}
-                    </Badge>
+              {loading ? (
+                <tr>
+                  <td className="px-3 py-3" colSpan={4}>
+                    <div className="space-y-2">
+                      <Skeleton className="h-4 w-full" />
+                      <Skeleton className="h-4 w-3/4" />
+                    </div>
                   </td>
                 </tr>
-              ))}
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td className="px-3 py-6 text-slate-500 text-center" colSpan={4}>
+                    No hay problemas resueltos todavía.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50 transition-colors">
+                    <td className="px-3 py-3 text-slate-500 font-mono">{row.id}</td>
+                    <td className="px-3 py-3 text-slate-700 whitespace-nowrap">{new Date(row.created_at).toLocaleDateString("es-ES")}</td>
+                    <td className="px-3 py-3">
+                      <Badge color="blue">{row.module_type ? moduleDisplayNames[row.module_type] : "Sin clasificar"}</Badge>
+                    </td>
+                    <td className="px-3 py-3 text-slate-700 max-w-[420px] truncate" title={row.statement}>{row.statement}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -1645,46 +2204,79 @@ function ConfiguracionScreen() {
 
 // ─── Screen: Wizard ───────────────────────────────────────────────────────────
 function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
+  const { setActiveProblem } = useAppContext();
   const [step, setStep] = useState(1);
   const [text, setText] = useState("");
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState<ModuleType | "">("");
+  const [result, setResult] = useState<SolveResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const models = [
-    { id: "lp", name: "Programación Lineal", desc: "Variables continuas, función objetivo lineal, restricciones lineales", keywords: ["producir", "mezcla", "maximizar", "minimizar", "horas", "recursos"], color: "blue" },
-    { id: "transporte", name: "Transporte", desc: "Distribución de bienes desde orígenes a destinos con costo mínimo", keywords: ["distribución", "origen", "destino", "costo unitario", "oferta", "demanda"], color: "purple" },
-    { id: "redes", name: "Redes y Flujos", desc: "Problemas en grafos: ruta mínima, flujo máximo, árbol de expansión", keywords: ["nodos", "arcos", "ruta", "flujo", "red", "grafo"], color: "amber" },
-    { id: "ilp", name: "PL Entera (ILP)", desc: "Variables enteras o binarias, decisiones sí/no, selección de proyectos", keywords: ["entero", "binario", "selección", "sí o no", "proyecto", "mochila"], color: "red" },
-    { id: "dinamica", name: "Prog. Dinámica", desc: "Problemas secuenciales en etapas con recursión hacia adelante/atrás", keywords: ["etapas", "secuencial", "política", "recursivo", "periodo"], color: "green" },
-    { id: "inventarios", name: "Inventarios", desc: "EOQ, punto de reorden, gestión de stock con demanda conocida", keywords: ["inventario", "stock", "pedido", "almacén", "reorden", "EOQ"], color: "blue" },
+    { id: "lp" as ModuleType, name: "Programación Lineal", desc: "Variables continuas, función objetivo lineal, restricciones lineales", color: "blue" },
+    { id: "transporte" as ModuleType, name: "Transporte", desc: "Distribución de bienes desde orígenes a destinos con costo mínimo", color: "purple" },
+    { id: "redes" as ModuleType, name: "Redes y Flujos", desc: "Problemas en grafos: ruta mínima, flujo máximo, árbol de expansión", color: "amber" },
+    { id: "ilp" as ModuleType, name: "PL Entera (ILP)", desc: "Variables enteras o binarias, decisiones sí/no, selección de proyectos", color: "red" },
+    { id: "dinamica" as ModuleType, name: "Prog. Dinámica", desc: "Problemas secuenciales en etapas con recursión hacia adelante/atrás", color: "green" },
+    { id: "inventarios" as ModuleType, name: "Inventarios", desc: "EOQ, punto de reorden, gestión de stock con demanda conocida", color: "blue" },
   ];
 
   const colorBg: Record<string, string> = {
-    blue: "border-blue-300 bg-blue-50", purple: "border-purple-300 bg-purple-50",
-    amber: "border-amber-300 bg-amber-50", red: "border-red-300 bg-red-50",
+    blue: "border-blue-300 bg-blue-50",
+    purple: "border-purple-300 bg-purple-50",
+    amber: "border-amber-300 bg-amber-50",
+    red: "border-red-300 bg-red-50",
     green: "border-emerald-300 bg-emerald-50",
   };
 
-  const steps = ["Enunciado", "Tipo de modelo", "Parámetros", "Confirmar"];
+  const currentModuleType = selected || result?.module_type || null;
+  const currentModel = models.find((model) => model.id === currentModuleType) ?? models[0];
+  const extractedParams = result?.params ?? {};
+
+  async function analyze() {
+    if (text.trim().length < 20 || loading) return;
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    try {
+      const response = await solveProblem(text);
+      setResult(response);
+      setSelected(response.module_type);
+      setStep(2);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo analizar el problema");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function confirmProblem() {
+    if (!result) return;
+    const activeProblem: ActiveProblem = {
+      ...result,
+      statement: text,
+    };
+    setActiveProblem(activeProblem);
+    setScreen(screenByModule[result.module_type]);
+  }
 
   return (
     <div className="flex-1 overflow-y-auto p-8 bg-[#f8f9fb]">
-      {/* Stepper */}
       <div className="max-w-3xl mx-auto">
         <div className="flex items-center gap-0 mb-8">
-          {steps.map((s, i) => (
-            <div key={s} className="flex items-center flex-1">
-              <div className={`flex items-center gap-2 ${i < step - 1 ? "opacity-50" : ""}`}>
-                <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 ${i + 1 === step ? "bg-blue-600 text-white" : i + 1 < step ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-500"}`}>
-                  {i + 1 < step ? <CheckCircle size={14} /> : i + 1}
+          {["Enunciado", "Tipo de modelo", "Parámetros", "Confirmar"].map((label, index, array) => (
+            <div key={label} className="flex items-center flex-1">
+              <div className={`flex items-center gap-2 ${index < step - 1 ? "opacity-50" : ""}`}>
+                <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 ${index + 1 === step ? "bg-blue-600 text-white" : index + 1 < step ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-500"}`}>
+                  {index + 1 < step ? <CheckCircle size={14} /> : index + 1}
                 </div>
-                <span className={`text-xs font-medium whitespace-nowrap ${i + 1 === step ? "text-blue-700" : "text-slate-500"}`}>{s}</span>
+                <span className={`text-xs font-medium whitespace-nowrap ${index + 1 === step ? "text-blue-700" : "text-slate-500"}`}>{label}</span>
               </div>
-              {i < steps.length - 1 && <div className={`flex-1 h-px mx-3 ${i + 1 < step ? "bg-emerald-400" : "bg-slate-200"}`} />}
+              {index < array.length - 1 && <div className={`flex-1 h-px mx-3 ${index + 1 < step ? "bg-emerald-400" : "bg-slate-200"}`} />}
             </div>
           ))}
         </div>
 
-        {/* Step 1 */}
         {step === 1 && (
           <Card className="p-6">
             <h2 className="text-base font-semibold text-slate-800 mb-2">Paso 1: Describe tu problema</h2>
@@ -1696,44 +2288,54 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
               placeholder="Ej: Una empresa fabrica dos productos A y B. Cada unidad de A genera $5 de ganancia y requiere 6 horas de máquina y 4 kg de materia prima..."
               className="w-full text-sm border border-slate-200 rounded-lg px-4 py-3 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white"
             />
+            {error && (
+              <div className="mt-4">
+                <Alert variant="destructive">
+                  <AlertTitle>Error</AlertTitle>
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              </div>
+            )}
             <div className="flex justify-end mt-4">
               <button
-                onClick={() => setStep(2)}
-                disabled={text.length < 20}
+                onClick={() => void analyze()}
+                disabled={text.length < 20 || loading}
                 className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer flex items-center gap-2"
               >
-                Analizar con IA <ArrowRight size={14} />
+                {loading ? "Analizando..." : "Analizar con IA"} <ArrowRight size={14} />
               </button>
             </div>
           </Card>
         )}
 
-        {/* Step 2 */}
-        {step === 2 && (
+        {step === 2 && result && (
           <div className="space-y-4">
             <Card className="p-4 border-blue-200 bg-blue-50">
               <div className="flex items-center gap-2 mb-2">
                 <Zap size={15} className="text-blue-600" />
                 <span className="text-sm font-semibold text-blue-800">Análisis de IA</span>
-                <Badge color="blue">Confianza: 92%</Badge>
+                <Badge color="blue">Modelo sugerido: {moduleDisplayNames[result.module_type]}</Badge>
               </div>
-              <p className="text-xs text-blue-700">He detectado que tu problema involucra múltiples recursos (horas máquina y materia prima) y una función objetivo lineal para maximizar ganancia. Esto corresponde más probablemente a <strong>Programación Lineal</strong>. Confirma o elige otro modelo:</p>
+              <p className="text-xs text-blue-700">
+                El backend clasificó tu problema como <strong>{moduleDisplayNames[result.module_type]}</strong>.
+                {result.assumptions_note ? ` ${result.assumptions_note}` : ""}
+              </p>
             </Card>
             <div className="grid grid-cols-2 gap-3">
-              {models.map((m) => (
+              {models.map((model) => (
                 <button
-                  key={m.id}
-                  onClick={() => setSelected(m.id)}
+                  key={model.id}
+                  onClick={() => setSelected(model.id)}
                   className={`p-4 border-2 rounded-xl text-left transition-all cursor-pointer ${
-                    selected === m.id ? colorBg[m.color] : "border-slate-200 bg-white hover:border-slate-300"
-                  } ${m.id === "lp" ? `${colorBg[m.color]} border-2` : ""}`}
+                    selected === model.id ? colorBg[model.color] : "border-slate-200 bg-white hover:border-slate-300"
+                  } ${result.module_type === model.id ? `${colorBg[model.color]} border-2` : ""}`}
                 >
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm font-semibold text-slate-800">{m.name}</span>
-                    {m.id === "lp" && <Badge color="blue">Sugerido</Badge>}
-                    {selected === m.id && m.id !== "lp" && <CheckCircle size={15} className="text-emerald-600" />}
+                    <span className="text-sm font-semibold text-slate-800">{model.name}</span>
+                    {result.module_type === model.id && <Badge color="blue">Sugerido</Badge>}
+                    {selected === model.id && result.module_type !== model.id && <CheckCircle size={15} className="text-emerald-600" />}
                   </div>
-                  <p className="text-xs text-slate-500">{m.desc}</p>
+                  <p className="text-xs text-slate-500">{model.desc}</p>
                 </button>
               ))}
             </div>
@@ -1746,8 +2348,7 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
           </div>
         )}
 
-        {/* Step 3 */}
-        {step === 3 && (
+        {step === 3 && result && (
           <Card className="p-6">
             <h2 className="text-base font-semibold text-slate-800 mb-2">Paso 3: Parámetros extraídos</h2>
             <p className="text-xs text-slate-500 mb-4">La IA ha identificado estos parámetros del enunciado. Verifica y ajusta si es necesario.</p>
@@ -1755,24 +2356,18 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
-                    {["Parámetro", "Valor extraído", "Unidad", "¿Correcto?"].map((h) => (
-                      <th key={h} className="px-3 py-2 text-left font-semibold text-slate-600">{h}</th>
+                    {["Parámetro", "Valor extraído", "Unidad", "¿Correcto?"].map((header) => (
+                      <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {[
-                    ["Ganancia Producto A (c₁)", "5", "$/unidad", "✓"],
-                    ["Ganancia Producto B (c₂)", "4", "$/unidad", "✓"],
-                    ["Horas máquina disponibles", "240", "horas", "✓"],
-                    ["MP disponible", "500", "kg", "✓"],
-                    ["Req. máquina por A (a₁₁)", "6", "h/unidad", "✓"],
-                    ["Req. MP por A (a₂₁)", "4", "kg/unidad", "✓"],
-                  ].map((row, i) => (
-                    <tr key={i} className="hover:bg-slate-50">
-                      {row.map((cell, j) => (
-                        <td key={j} className={`px-3 py-2 font-mono ${j === 3 ? "text-emerald-600 font-bold" : "text-slate-700"}`}>{cell}</td>
-                      ))}
+                  {Object.entries(extractedParams).map(([key, value]) => (
+                    <tr key={key} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 font-mono text-slate-700">{key}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{renderValue(value)}</td>
+                      <td className="px-3 py-2 font-mono text-slate-500">—</td>
+                      <td className="px-3 py-2 font-mono text-emerald-600 font-bold">✓</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1787,26 +2382,29 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
           </Card>
         )}
 
-        {/* Step 4 */}
-        {step === 4 && (
+        {step === 4 && result && (
           <Card className="p-6 text-center">
             <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center mx-auto mb-4">
               <CheckCircle size={32} className="text-emerald-600" />
             </div>
             <h2 className="text-lg font-bold text-slate-800 mb-2">¡Problema configurado!</h2>
-            <p className="text-sm text-slate-500 mb-6">Tu problema ha sido analizado e importado. Serás redirigido al módulo de Programación Lineal con los datos pre-cargados.</p>
+            <p className="text-sm text-slate-500 mb-6">Tu problema ha sido analizado e importado. Serás redirigido al módulo correcto con los datos pre-cargados.</p>
             <div className="flex gap-3 justify-center">
-              <button
-                onClick={() => setScreen("lp")}
-                className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg cursor-pointer flex items-center gap-2"
-              >
-                <Play size={15} /> Ir al módulo LP
+              <button onClick={confirmProblem} className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg cursor-pointer flex items-center gap-2">
+                <Play size={15} /> Ir al módulo {moduleDisplayNames[result.module_type]}
               </button>
               <button onClick={() => setStep(1)} className="px-6 py-3 border border-slate-200 text-slate-600 text-sm rounded-lg hover:bg-slate-50 cursor-pointer bg-white">
                 Nuevo problema
               </button>
             </div>
           </Card>
+        )}
+
+        {loading && step === 2 && (
+          <div className="space-y-4">
+            <Skeleton className="h-20 w-full rounded-xl" />
+            <Skeleton className="h-36 w-full rounded-xl" />
+          </div>
         )}
       </div>
     </div>
@@ -1940,6 +2538,7 @@ function Topbar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen) 
 // ─── App Root ─────────────────────────────────────────────────────────────────
 export default function App() {
   const [screen, setScreen] = useState<Screen>("dashboard");
+  const [activeProblem, setActiveProblem] = useState<ActiveProblem | null>(null);
 
   const renderScreen = () => {
     switch (screen) {
@@ -1960,12 +2559,14 @@ export default function App() {
   };
 
   return (
-    <div className="w-full h-screen flex overflow-hidden bg-white font-sans" style={{ fontFamily: "'Inter', 'DM Sans', sans-serif" }}>
-      <Sidebar screen={screen} setScreen={setScreen} />
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <Topbar screen={screen} setScreen={setScreen} />
-        {renderScreen()}
+    <AppContext.Provider value={{ activeProblem, setActiveProblem }}>
+      <div className="w-full h-screen flex overflow-hidden bg-white font-sans" style={{ fontFamily: "'Inter', 'DM Sans', sans-serif" }}>
+        <Sidebar screen={screen} setScreen={setScreen} />
+        <div className="flex-1 flex flex-col overflow-hidden">
+          <Topbar screen={screen} setScreen={setScreen} />
+          {renderScreen()}
+        </div>
       </div>
-    </div>
+    </AppContext.Provider>
   );
 }

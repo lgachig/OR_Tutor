@@ -1,0 +1,41 @@
+# Backend-specific ignores
+
+__pycache__/
+*.py[cod]
+*.pyc.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+
+# SQLite / local DB files
+*.sqlite
+*.sqlite3
+*.db
+or_tutor.db
+
+# Logs and temp files
+*.log
+*.pid
+*.seed
+*.pid.lock
+tmp/
+temp/
+
+# Environment files stay local
+.env
+.env.*
+!.env.example
+
+# Editor folders
+.vscode/
+.idea/
+*.iml
+
+# Local Docker volumes or build artifacts if created under Backend
+docker-data/
+docker-volumes/
