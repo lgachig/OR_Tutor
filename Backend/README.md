@@ -3,7 +3,7 @@
 Backend en Python (FastAPI) que implementa el flujo:
 
 ```
-Enunciado (texto) ──▶ Claude clasifica el tipo + extrae variables (tool_use)
+Enunciado (texto) ──▶ Gemini clasifica el tipo + extrae variables (function calling forzado)
                               │
                               ▼
               Se envían las variables al solver de Python correcto
@@ -27,15 +27,20 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edita `.env`. El proyecto está preparado para usar Google Gemini como IA principal, que tiene una API key gratuita para desarrollo. Si no defines la key todavía, el backend cae a un modo local de respaldo para que no se rompa el arranque.
+Edita `.env` con tu API key gratuita de Google Gemini (la consigues en
+https://aistudio.google.com/apikey):
 
 ```
-AI_PROVIDER=gemini
 GEMINI_API_KEY=tu_api_key_gratuita_de_gemini
 GEMINI_MODEL=gemini-2.5-flash
 DATABASE_URL=postgresql+psycopg2://or_tutor:or_tutor_password@localhost:15432/or_tutor
 FRONTEND_ORIGIN=http://localhost:5173
 ```
+
+Sin `GEMINI_API_KEY` configurada, la API responde con error 503 explicando cómo
+configurarla — no hay modo de "datos de prueba" ni heurísticas locales de relleno:
+todos los parámetros numéricos que llegan al solver salen de la lectura real que
+Gemini hace del enunciado.
 
 ## 2. Arrancar el servidor
 
@@ -52,7 +57,7 @@ Docs interactivas (Swagger) en: http://localhost:8000/docs
 | POST | `/api/problems/solve` | Recibe `{"statement": "..."}`, clasifica con IA, resuelve con Python, guarda en DB y crea una conversación. Devuelve `problem_id`, `module_type`, `params`, `solution`, `conversation_id`. |
 | POST | `/api/problems/{id}/sensitivity` | Corre el análisis de sensibilidad (perturbación paramétrica real) sobre un problema ya resuelto. |
 | GET | `/api/problems/{id}` | Devuelve el problema completo (enunciado, parámetros, solución, sensibilidad si ya se corrió). |
-| POST | `/api/chat` | Envía `{"conversation_id": N, "message": "..."}`. El tutor responde y, si hace falta, RE-CALCULA con los solvers reales (tool_use) antes de contestar. |
+| POST | `/api/chat` | Envía `{"conversation_id": N, "message": "..."}`. El tutor responde y, si hace falta, RE-CALCULA con los solvers reales (function calling) antes de contestar. |
 | GET | `/api/chat/{conversation_id}/history` | Historial completo de mensajes de una conversación. |
 | GET | `/api/history` | Lista de todos los problemas resueltos (para la pantalla "Registro IA" del frontend). |
 
@@ -83,10 +88,12 @@ app/
 │   ├── models.py             # Problem, Conversation, Message (SQLModel)
 │   └── session.py            # Conexión SQLite / creación de tablas
 ├── ai/
-│   ├── tools.py               # 6 tools de Claude (una por tipo de ejercicio)
-│   ├── classifier.py          # Enunciado -> tipo + variables (tool_choice="any")
-│   ├── tutor.py                # Chat socrático con tool_use para recalcular
-│   └── client.py               # Wrapper del SDK de Anthropic
+│   ├── tools.py               # 6 tools (una por tipo de ejercicio), en JSON Schema genérico
+│   ├── gemini_schema.py       # Traduce ese JSON Schema al dialecto de function calling de Gemini
+│   ├── classifier.py          # Enunciado -> tipo + variables (function_calling_config.mode="ANY")
+│   ├── tutor.py                # Chat socrático con function calling para recalcular
+│   ├── analysis.py             # Redacta el análisis pedagógico a partir de la solución+sensibilidad reales
+│   └── client.py               # Wrapper REST sobre la API de Gemini (generateContent)
 ├── solvers/
 │   ├── lp_solver.py            # Programación Lineal (SciPy/HiGHS, con duales)
 │   ├── transport_solver.py     # Transporte (LP con balanceo automático)
@@ -125,10 +132,13 @@ El frontend ya trae toda la maqueta visual con datos de ejemplo hardcodeados
   paramétrica (`solvers/sensitivity.py`) que vuelve a resolver el problema real
   subiendo/bajando cada parámetro ±10%/±20%. Es válido pedagógicamente y funciona
   igual para todos los tipos de ejercicio sin código adicional por módulo.
-- **Modo Gemini**: si `AI_PROVIDER=gemini` y defines `GEMINI_API_KEY`, el backend usa
-  Google Gemini para clasificar y conversar; si no, cae automáticamente al modo local.
-- **El chat nunca "inventa" números**: cuando `AI_PROVIDER=anthropic`, Claude puede
-  volver a invocar los solvers reales con `recalculate_model` / `run_sensitivity_analysis`.
+- **Extracción estructurada real**: `classifier.py` fuerza a Gemini a llamar una
+  de las 6 tools declaradas en `tools.py` (`function_calling_config.mode="ANY"`),
+  así el JSON que llega al solver siempre cumple el schema esperado — nunca se
+  parsea texto libre.
+- **El chat nunca "inventa" números**: cuando el estudiante pregunta "¿y si cambio
+  X?", Gemini vuelve a invocar los solvers reales con `recalculate_model` /
+  `run_sensitivity_analysis` (function calling) en vez de estimar de memoria.
 - **Base de datos**: SQLite por defecto (cero configuración). Para producción,
   cambia `DATABASE_URL` en `.env` a una URL de PostgreSQL — el código no cambia
   porque SQLModel/SQLAlchemy son agnósticos al motor.

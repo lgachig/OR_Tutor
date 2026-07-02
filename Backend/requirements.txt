@@ -1,7 +1,6 @@
 fastapi==0.115.*
 uvicorn[standard]==0.32.*
 sqlmodel==0.0.22
-anthropic==0.40.*
 psycopg2-binary==2.9.*
 pulp==2.9.*
 scipy==1.14.*

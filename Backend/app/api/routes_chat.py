@@ -5,6 +5,7 @@ from app.db.session import get_session
 from app.db.models import Problem, Conversation, Message
 from app.schemas import ChatRequest, ChatResponse
 from app.ai.tutor import chat_turn
+from app.ai.client import MissingApiKeyError
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -23,13 +24,20 @@ def send_message(req: ChatRequest, session: Session = Depends(get_session)):
     ).all()
     history = [{"role": m.role, "content": m.content} for m in history_rows if m.role in ("user", "assistant")]
 
-    result = chat_turn(
-        module_type=problem.module_type,
-        params=problem.get_params(),
-        solution=problem.get_solution() or {},
-        history=history,
-        user_message=req.message,
-    )
+    try:
+        result = chat_turn(
+            statement=problem.statement,
+            module_type=problem.module_type,
+            params=problem.get_params(),
+            solution=problem.get_solution() or {},
+            analysis=problem.get_analysis() or "",
+            history=history,
+            user_message=req.message,
+        )
+    except MissingApiKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Error en el chat con IA: {exc}") from exc
 
     # Persistimos ambos mensajes para que la próxima llamada tenga el historial completo
     session.add(Message(conversation_id=conversation.id, role="user", content=req.message))

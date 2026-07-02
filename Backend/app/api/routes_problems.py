@@ -5,6 +5,8 @@ from app.db.session import get_session
 from app.db.models import Problem, Conversation
 from app.schemas import SolveRequest, SolveResponse, SensitivityResponse
 from app.ai.classifier import classify_and_extract
+from app.ai.analysis import generate_analysis
+from app.ai.client import MissingApiKeyError
 from app.solvers.registry import get_solver, default_sensitivity_paths
 from app.solvers.sensitivity import parametric_sensitivity
 
@@ -14,13 +16,18 @@ router = APIRouter(prefix="/api/problems", tags=["problems"])
 @router.post("/solve", response_model=SolveResponse)
 def solve_problem(req: SolveRequest, session: Session = Depends(get_session)):
     """
-    Flujo completo pedido:
-    1) IA clasifica el enunciado + extrae variables (classify_and_extract)
-    2) Se envían esas variables al solver de Python correspondiente
-    3) Se guarda todo en DB y se crea una conversación de chat asociada
+    Flujo completo:
+    1) IA (Gemini) clasifica el enunciado + extrae variables reales (classify_and_extract)
+    2) Se envían esas variables al solver de Python correspondiente (scipy/PuLP/NetworkX)
+    3) Python corre además el análisis de sensibilidad paramétrico real
+    4) Se le devuelve TODO (params + solución + sensibilidad) a la IA para que redacte
+       el análisis estructurado (interpretación + sensibilidad) según el tipo de ejercicio
+    5) Se guarda todo en DB y se crea una conversación de chat asociada a este problema
     """
     try:
         classification = classify_and_extract(req.statement)
+    except MissingApiKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"Error clasificando con IA: {exc}") from exc
 
@@ -33,9 +40,34 @@ def solve_problem(req: SolveRequest, session: Session = Depends(get_session)):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=f"Error al resolver el modelo extraído: {exc}") from exc
 
+    # Análisis de sensibilidad real (perturbación paramétrica), automático tras resolver
+    try:
+        paths = default_sensitivity_paths(module_type, params)
+        sensitivity = parametric_sensitivity(params, solver, paths) if paths else None
+    except Exception:  # noqa: BLE001
+        sensitivity = None
+
+    # La IA redacta el análisis estructurado a partir de la solución y sensibilidad REALES
+    try:
+        ai_analysis = generate_analysis(
+            statement=req.statement,
+            module_type=module_type,
+            params=params,
+            solution=solution,
+            sensitivity=sensitivity or {},
+        )
+    except MissingApiKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception:  # noqa: BLE001
+        ai_analysis = None  # el problema ya quedó resuelto/guardado aunque el análisis falle
+
     problem = Problem(statement=req.statement, module_type=module_type)
     problem.set_params(params)
     problem.set_solution(solution)
+    if sensitivity is not None:
+        problem.set_sensitivity(sensitivity)
+    if ai_analysis:
+        problem.set_analysis(ai_analysis)
     session.add(problem)
     session.commit()
     session.refresh(problem)
@@ -51,12 +83,15 @@ def solve_problem(req: SolveRequest, session: Session = Depends(get_session)):
         assumptions_note=classification.get("assumptions_note"),
         params=params,
         solution=solution,
+        sensitivity=sensitivity,
+        ai_analysis=ai_analysis,
         conversation_id=conversation.id,
     )
 
 
 @router.post("/{problem_id}/sensitivity", response_model=SensitivityResponse)
 def run_sensitivity(problem_id: int, session: Session = Depends(get_session)):
+    """Recalcula (a demanda) el análisis de sensibilidad y lo vuelve a guardar."""
     problem = session.get(Problem, problem_id)
     if not problem:
         raise HTTPException(status_code=404, detail="Problema no encontrado")
@@ -85,4 +120,5 @@ def get_problem(problem_id: int, session: Session = Depends(get_session)):
         "params": problem.get_params(),
         "solution": problem.get_solution(),
         "sensitivity": problem.get_sensitivity(),
+        "ai_analysis": problem.get_analysis(),
     }

@@ -1,4 +1,5 @@
 from sqlmodel import SQLModel, create_engine, Session
+from sqlalchemy import inspect, text
 
 from app.config import settings
 
@@ -7,8 +8,15 @@ engine = create_engine(settings.database_url, echo=False, connect_args=connect_a
 
 
 def init_db() -> None:
-    """Crea todas las tablas si no existen. Se llama al arrancar la app."""
+    """Crea tablas faltantes y aplica ajustes mínimos de esquema al arrancar."""
     SQLModel.metadata.create_all(engine)
+
+    inspector = inspect(engine)
+    if "problem" in inspector.get_table_names():
+        columns = {column["name"] for column in inspector.get_columns("problem")}
+        if "analysis_text" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE problem ADD COLUMN analysis_text TEXT"))
 
 
 def get_session():

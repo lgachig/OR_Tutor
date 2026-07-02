@@ -31,6 +31,7 @@ class Problem(SQLModel, table=True):
     extracted_params_json: str = "{}"
     solution_json: Optional[str] = None
     sensitivity_json: Optional[str] = None
+    analysis_text: Optional[str] = None  # análisis narrativo generado por la IA (paso 3 del flujo)
 
     conversations: list["Conversation"] = Relationship(back_populates="problem")
 
@@ -52,6 +53,12 @@ class Problem(SQLModel, table=True):
 
     def set_sensitivity(self, data: dict) -> None:
         self.sensitivity_json = json.dumps(data, ensure_ascii=False)
+
+    def get_analysis(self) -> Optional[str]:
+        return self.analysis_text
+
+    def set_analysis(self, text: str) -> None:
+        self.analysis_text = text
 
 
 class Conversation(SQLModel, table=True):

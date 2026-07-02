@@ -5,18 +5,16 @@ class Settings(BaseSettings):
     """
     Configuración centralizada. Lee valores desde el archivo .env
     (ver .env.example) o desde variables de entorno del sistema.
+
+    IMPORTANTE: el único proveedor de IA de este proyecto es Google
+    Gemini, usado con function calling forzado (ver app/ai/tools.py y
+    app/ai/gemini_schema.py) para extracción estructurada real. Sin
+    GEMINI_API_KEY configurada, la app no inventa datos: devuelve un
+    error claro pidiendo la key.
     """
-
-    ai_provider: str = "gemini"
-
-    anthropic_api_key: str = ""
-    anthropic_model: str = "claude-sonnet-4-6"
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
-
-    ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.2"
 
     database_url: str = "sqlite:///./or_tutor.db"
 

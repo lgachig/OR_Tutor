@@ -13,6 +13,8 @@ class SolveResponse(BaseModel):
     assumptions_note: Optional[str] = None
     params: dict[str, Any]
     solution: dict[str, Any]
+    sensitivity: Optional[dict[str, Any]] = None
+    ai_analysis: Optional[str] = None
     conversation_id: int
 
 

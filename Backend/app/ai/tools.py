@@ -1,13 +1,17 @@
 """
-Tools (herramientas) que se le ofrecen a Claude para CLASIFICAR el
+Tools (herramientas) que se le ofrecen a Gemini para CLASIFICAR el
 enunciado y EXTRAER los parámetros en un solo paso: el modelo elige cuál
 tool llamar (= detecta el tipo de problema) y llena el input_schema
 (= extrae las variables), directamente en el formato que espera cada
 solver de Python (ver app/solvers/*.py).
 
 Esto reemplaza por completo el "parseo de texto": nunca intentamos leer
-el JSON de la respuesta en texto libre, Anthropic garantiza que el
-"input" del tool_use cumple el JSON Schema declarado aquí.
+el JSON de la respuesta en texto libre. Los schemas de acá están en un
+formato genérico (type en minúscula); app/ai/gemini_schema.py los
+traduce al dialecto exacto que espera la API de Gemini para function
+calling, y con tool_config en modo "ANY" forzamos a que SIEMPRE llame
+una de estas 6 tools, así el "args" de la function call cumple este
+JSON Schema.
 """
 
 NUM = {"type": "number"}
