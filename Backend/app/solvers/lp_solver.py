@@ -25,6 +25,8 @@ from typing import Any
 import numpy as np
 from scipy.optimize import linprog
 
+from app.solvers.simplex_trace import build_all_procedures
+
 
 def _build_matrices(model: dict[str, Any]):
     variables: list[str] = model["variables"]
@@ -143,12 +145,22 @@ def solve_lp(model: dict[str, Any]) -> dict[str, Any]:
             "binding": abs(slack) < 1e-6,
         })
 
+    # Trazas reales de cada método seleccionable en el frontend (Gráfico,
+    # Simplex, Gran M, Dos Fases, Software). Todas resuelven el MISMO
+    # modelo; solo cambia el procedimiento mostrado (requerimiento: al
+    # cambiar el método debe cambiar el procedimiento/tablas mostradas).
+    try:
+        procedures = build_all_procedures(model)
+    except Exception:  # noqa: BLE001
+        procedures = None
+
     return {
         "status": "optimal",
         "objective_sense": sense,
         "objective_value": round(float(z), 6),
         "variables": variables_out,
         "constraints": constraints_out,
+        "procedures": procedures,
     }
 
 

@@ -22,6 +22,8 @@ from typing import Any
 import numpy as np
 from scipy.optimize import linprog
 
+from app.solvers.transport_trace import build_transport_procedures
+
 
 def solve_transport(model: dict[str, Any]) -> dict[str, Any]:
     origins = list(model["origins"])
@@ -81,6 +83,15 @@ def solve_transport(model: dict[str, Any]) -> dict[str, Any]:
                     "unit_cost": costs[i][j],
                 })
 
+    try:
+        procedures = build_transport_procedures(supply, demand, costs)
+        procedures["MODI"]["matches_lp"] = (
+            procedures["MODI"].get("final_total_cost") is not None
+            and abs(procedures["MODI"]["final_total_cost"] - round(float(res.fun), 4)) < 1e-2
+        )
+    except Exception as exc:  # noqa: BLE001
+        procedures = {"error": str(exc)}
+
     return {
         "status": "optimal",
         "balance_note": balance_note,
@@ -90,4 +101,5 @@ def solve_transport(model: dict[str, Any]) -> dict[str, Any]:
         "allocation": allocation,
         "origins": origins,
         "destinations": destinations,
+        "procedures": procedures,
     }

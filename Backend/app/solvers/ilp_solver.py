@@ -23,6 +23,7 @@ from typing import Any
 import pulp
 
 from app.solvers.lp_solver import solve_lp
+from app.solvers.branch_and_bound_trace import branch_and_bound_trace
 
 
 def _var_kind(t: str):
@@ -88,6 +89,19 @@ def solve_ilp(model: dict[str, Any]) -> dict[str, Any]:
     if z_relax not in (None, 0):
         gap_pct = round(abs((z_relax - z_int) / z_relax) * 100, 3)
 
+    # Traza real del árbol de Branch & Bound (requerimiento #7), usando un
+    # B&B propio sobre relajaciones LP reales. Se valida contra el óptimo
+    # de CBC: si por límite de nodos no coincide, se marca explícitamente
+    # en vez de mostrar un árbol inconsistente con la respuesta final.
+    try:
+        bnb = branch_and_bound_trace(model)
+        bnb["matches_cbc"] = (
+            bnb.get("incumbent_objective_value") is not None
+            and abs(bnb["incumbent_objective_value"] - round(z_int, 6)) < 1e-4
+        )
+    except Exception as exc:  # noqa: BLE001
+        bnb = {"error": str(exc), "matches_cbc": False}
+
     return {
         "status": "optimal",
         "objective_sense": sense,
@@ -98,4 +112,5 @@ def solve_ilp(model: dict[str, Any]) -> dict[str, Any]:
             "variables": relaxation.get("variables"),
         },
         "optimality_gap_pct": gap_pct,
+        "branch_and_bound": bnb,
     }

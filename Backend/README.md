@@ -109,20 +109,15 @@ app/
     └── routes_history.py
 ```
 
-## 6. Cómo conectar con el frontend (Vite/React)
+## 6. Estado de la integración con el frontend (Vite/React)
 
-El frontend ya trae toda la maqueta visual con datos de ejemplo hardcodeados
-(`Frontend/src/app/App.tsx`). Para conectarlo:
-
-1. Agrega en el frontend un archivo `src/lib/api.ts` con funciones `solveProblem()`,
-   `sendChatMessage()`, `getSensitivity()`, etc., apuntando a
-   `http://localhost:8000/api/...`.
-2. En `WizardScreen`, reemplaza la simulación del paso 2 ("Análisis de IA") por
-   una llamada real a `POST /api/problems/solve`.
-3. En cada módulo (`LPModule`, `TransporteModule`, etc.) reemplaza los arrays
-   hardcodeados por el `solution` que devuelve el backend para ese `problem_id`.
-4. En `AIChatPanel`, reemplaza las respuestas aleatorias (`responses[Math.floor(...)]`)
-   por `POST /api/chat` usando el `conversation_id` del problema activo.
+El frontend (`Frontend/src/app/App.tsx` + `Frontend/src/lib/api.ts`) ya está
+conectado a estas rutas reales (`solveProblem`, `sendChatMessage`, `getHistory`,
+`runSensitivity`, `getChatHistory`) — no quedan respuestas simuladas en el
+flujo principal. Detalles de la integración y de las mejoras del método
+seleccionado, VAM/MODI, Branch & Bound, Dijkstra/Kruskal/Ford-Fulkerson/Húngaro
+y el desarrollo completo de fórmulas de inventarios están documentados en
+`MEJORAS.md` en la raíz del proyecto.
 
 ## 7. Notas técnicas importantes
 

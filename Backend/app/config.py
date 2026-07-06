@@ -9,11 +9,18 @@ class Settings(BaseSettings):
     IMPORTANTE: el único proveedor de IA de este proyecto es Google
     Gemini, usado con function calling forzado (ver app/ai/tools.py y
     app/ai/gemini_schema.py) para extracción estructurada real. Sin
-    GEMINI_API_KEY configurada, la app no inventa datos: devuelve un
-    error claro pidiendo la key.
+    ninguna GEMINI_API_KEY configurada, la app no inventa datos: devuelve
+    un error claro pidiendo la key.
+
+    SOPORTE MULTI-KEY: además de `gemini_api_key` (compatibilidad hacia
+    atrás, una sola key), se puede definir `gemini_api_keys` con varias
+    keys separadas por coma. app/ai/key_manager.py administra la rotación
+    automática entre ellas cuando una agota su cuota (HTTP 429 / mensajes
+    de "quota exceeded" / "RESOURCE_EXHAUSTED").
     """
 
     gemini_api_key: str = ""
+    gemini_api_keys: str = ""  # "key1,key2,key3" — tiene prioridad sobre gemini_api_key si viene con más de una key
     gemini_model: str = "gemini-2.5-flash"
 
     database_url: str = "sqlite:///./or_tutor.db"
@@ -21,6 +28,19 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:5173"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    def resolved_api_keys(self) -> list[str]:
+        """Une gemini_api_keys (CSV) y gemini_api_key (single) en una lista
+        de keys únicas, preservando el orden de declaración."""
+        keys: list[str] = []
+        for raw in (self.gemini_api_keys or "").split(","):
+            key = raw.strip()
+            if key and key not in keys:
+                keys.append(key)
+        single = (self.gemini_api_key or "").strip()
+        if single and single not in keys:
+            keys.append(single)
+        return keys
 
 
 settings = Settings()

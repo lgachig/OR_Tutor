@@ -29,6 +29,9 @@ export interface LPSolution {
   variables: LPVariable[];
   constraints: LPConstraint[];
   message?: string;
+  // Trazas reales por método (Gráfico/Simplex/Gran M/Dos Fases/Software),
+  // calculadas todas de una vez por el backend. Ver Backend/app/solvers/simplex_trace.py.
+  procedures?: Record<string, any>;
 }
 
 export interface TransportAllocationItem {
@@ -48,6 +51,9 @@ export interface TransportSolution {
   origins: string[];
   destinations: string[];
   message?: string;
+  // Trazas reales de Vogel (solución inicial) y MODI (optimización). Ver
+  // Backend/app/solvers/transport_trace.py.
+  procedures?: Record<string, any>;
 }
 
 export interface NetworkEdge {
@@ -75,12 +81,14 @@ export type NetworkSolution =
       optimal_path: string[];
       objective_value: number;
       total_distance: number;
+      procedure?: Record<string, any>;
     }
   | {
       status: "optimal";
       subtype: "mst";
       tree_edges: NetworkEdge[];
       objective_value: number;
+      procedure?: Record<string, any>;
     }
   | {
       status: "optimal";
@@ -88,18 +96,21 @@ export type NetworkSolution =
       max_flow_value: number;
       objective_value: number;
       flows: NetworkFlow[];
+      procedure?: Record<string, any>;
     }
   | {
       status: "optimal";
       subtype: "min_cost_flow";
       objective_value: number;
       flows: NetworkFlow[];
+      procedure?: Record<string, any>;
     }
   | {
       status: "optimal";
       subtype: "assignment";
       objective_value: number;
       assignment: NetworkAssignment[];
+      procedure?: Record<string, any>;
     }
   | {
       status: string;
@@ -125,6 +136,9 @@ export interface ILPSolution {
   };
   optimality_gap_pct: number | null;
   message?: string;
+  // Traza real del árbol de Branch & Bound. Ver
+  // Backend/app/solvers/branch_and_bound_trace.py.
+  branch_and_bound?: Record<string, any>;
 }
 
 export interface DynamicPolicyStep {
@@ -145,12 +159,21 @@ export interface DynamicSolution {
   message?: string;
 }
 
+export interface InventoryCalculationStep {
+  label: string;
+  formula: string;
+  substitution: string;
+  result: string;
+}
+
 export interface InventorySolutionBase {
   status: string;
   subtype: string;
   objective_value: number;
   total_cost?: number;
   message?: string;
+  // Desarrollo explícito de cada fórmula (fórmula → sustitución → resultado).
+  calculation_steps?: InventoryCalculationStep[];
 }
 
 export interface InventoryEOQBasicSolution extends InventorySolutionBase {
@@ -230,17 +253,50 @@ export interface SolveResponse {
   conversation_id: number;
 }
 
+export interface SensitivityVariableComparison {
+  variable: string;
+  old_value: number;
+  new_value: number;
+  changed: boolean;
+}
+
+export interface SensitivityConstraintChange {
+  constraint: string;
+  was_binding: boolean | null;
+  is_binding_now: boolean | null;
+}
+
+export interface SensitivityComparison {
+  feasibility_changed?: boolean;
+  was_feasible?: boolean;
+  is_feasible_now?: boolean;
+  basis_changed?: boolean;
+  entering_variables?: string[];
+  leaving_variables?: string[];
+  variables_comparison?: SensitivityVariableComparison[];
+  constraints_binding_changes?: SensitivityConstraintChange[];
+  old_objective_value?: number | null;
+  new_objective_value?: number | null;
+  error?: string;
+}
+
 export interface SensitivityPoint {
   delta_pct: number;
+  original_param_value?: number;
   new_param_value: number;
+  change_reason?: string;
   new_objective_value: number | null;
   objective_change_pct: number | null;
+  comparison?: SensitivityComparison;
 }
 
 export interface SensitivityParameter {
   path: string;
   original_value: number;
   elasticity_approx: number | null;
+  critical?: boolean;
+  basis_changes_in_range?: boolean;
+  feasibility_changes_in_range?: boolean;
   points: SensitivityPoint[];
 }
 

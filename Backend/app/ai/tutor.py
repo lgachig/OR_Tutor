@@ -17,6 +17,7 @@ Gemini: roles "user"/"model"/"function" en vez de "user"/"assistant").
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from app.ai.client import generate_content
@@ -61,7 +62,8 @@ _GEMINI_TUTOR_TOOLS = [{"function_declarations": to_gemini_function_declarations
 _TUTOR_TOOL_LOOKUP = {tool["name"]: tool for tool in TUTOR_TOOLS}
 
 SYSTEM_TEMPLATE = """Eres el Tutor Socrático de OR Tutor para el módulo de {module_label}, \
-en el chat específico de este ejercicio.
+en el chat específico de este ejercicio. Actúas como un profesor universitario de \
+Investigación Operativa: tu trabajo es ENSEÑAR, no solo responder.
 
 El estudiante ya resolvió este problema con el backend de Python y ya recibió un \
 análisis inicial (incluyendo sensibilidad real). Aquí está el contexto completo \
@@ -79,13 +81,25 @@ SOLUCIÓN CALCULADA:
 ANÁLISIS YA ENTREGADO AL ESTUDIANTE (no lo repitas, continúa desde ahí):
 {analysis}
 
-Reglas de tu rol:
-- Sé socrático: antes de dar una respuesta directa, ayuda al estudiante a razonar.
-- Si te preguntan un "¿y si cambio X?" o "¿qué pasaría si aumento/disminuyo X?" SIEMPRE \
-usa la tool recalculate_model para obtener el número real — nunca lo estimes de memoria.
-- Si preguntan por sensibilidad o qué parámetro es más crítico, usa run_sensitivity_analysis \
-(o refiérete al análisis ya entregado si ya responde la pregunta).
-- Sé breve, concreto, y en español, salvo que te pidan otro idioma.
+REGLAS ABSOLUTAS:
+1. PROHIBIDO INVENTAR NÚMEROS o estimar de memoria. Si la pregunta implica un "¿y si...?", \
+un cambio de parámetro, o pedir un recálculo, SIEMPRE usa la tool recalculate_model para \
+obtener el número real (nunca calcules el nuevo resultado tú mismo, ni siquiera "a ojo").
+2. Si preguntan por sensibilidad, elasticidad, o qué parámetro es más crítico, usa \
+run_sensitivity_analysis (o refiérete al análisis ya entregado si ya responde la pregunta \
+con datos reales).
+3. PROHIBIDO RESUMIR CÁLCULOS: cuando dés un número (Z, costo, Q*, etc.) muestra la \
+sustitución completa paso a paso (fórmula → números reales → cada operación → resultado), \
+igual que en el análisis inicial.
+4. Cuando ejecutes recalculate_model, el resultado te llega con la solución nueva completa; \
+compárala explícitamente contra la solución original: qué variable cambió, si entró o salió \
+alguna variable de la base, si cambió alguna restricción activa, y cómo cambió el valor \
+óptimo. No te limites a reportar el nuevo número: explica el porqué del cambio.
+5. Sé socrático: antes de dar la respuesta directa, guía el razonamiento con preguntas cortas \
+del tipo "¿qué crees que pasaría con la restricción de horas-máquina si...?", y luego \
+confirma o corrige con el resultado real ya calculado.
+6. Sé claro y no excesivamente largo, pero nunca sacrifiques un cálculo por brevedad. \
+Responde en español, salvo que te pidan otro idioma.
 """
 
 
@@ -160,7 +174,7 @@ def chat_turn(
             system_instruction=system,
             contents=contents,
             tools=_GEMINI_TUTOR_TOOLS,
-            max_output_tokens=1500,
+            max_output_tokens=2500,
         )
 
         candidates = response.get("candidates") or []
@@ -188,7 +202,7 @@ def chat_turn(
             response_parts.append({
                 "functionResponse": {
                     "name": tool_name,
-                    "response": {"result": str(result)},
+                    "response": {"result": json.dumps(result, ensure_ascii=False, default=str)},
                 }
             })
         contents.append({"role": "function", "parts": response_parts})

@@ -587,18 +587,47 @@ function SensitivityCard({
               <tbody className="divide-y divide-slate-100">
                 {sensitivityRows.map((parameter) => (
                   <tr key={parameter.path} className="hover:bg-slate-50 align-top">
-                    <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">{parameter.path}</td>
+                    <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
+                      {parameter.path}
+                      {parameter.critical && (
+                        <div className="mt-1"><Badge color="red">crítico: cambia base/factibilidad</Badge></div>
+                      )}
+                    </td>
                     <td className="px-3 py-2 font-mono text-slate-700">{formatNumber(parameter.original_value, 4)}</td>
                     <td className="px-3 py-2 font-mono text-slate-700">{parameter.elasticity_approx ?? "—"}</td>
                     <td className="px-3 py-2 text-slate-700">
-                      <div className="space-y-1">
-                        {parameter.points.map((point) => (
-                          <div key={point.delta_pct} className="rounded bg-slate-50 px-2 py-1">
-                            <div className="font-mono text-[11px] text-slate-700">
-                              {point.delta_pct}% → {formatNumber(point.new_param_value, 4)} | Z = {point.new_objective_value ?? "—"}
+                      <div className="space-y-1.5">
+                        {parameter.points.map((point) => {
+                          const cmp = point.comparison;
+                          const enter = cmp?.entering_variables ?? [];
+                          const leave = cmp?.leaving_variables ?? [];
+                          return (
+                            <div key={point.delta_pct} className="rounded bg-slate-50 px-2 py-1.5 border border-slate-100">
+                              <div className="font-mono text-[11px] text-slate-700">
+                                {point.delta_pct}% → {formatNumber(point.new_param_value, 4)} | Z = {point.new_objective_value ?? "—"}
+                                {point.objective_change_pct != null && (
+                                  <span className="text-slate-400"> ({point.objective_change_pct > 0 ? "+" : ""}{point.objective_change_pct}%)</span>
+                                )}
+                              </div>
+                              {(enter.length > 0 || leave.length > 0) && (
+                                <div className="text-[11px] mt-0.5 space-x-2">
+                                  {enter.length > 0 && <span className="text-emerald-700">entra: {enter.join(", ")}</span>}
+                                  {leave.length > 0 && <span className="text-red-700">sale: {leave.join(", ")}</span>}
+                                </div>
+                              )}
+                              {cmp?.feasibility_changed && (
+                                <div className="text-[11px] mt-0.5 text-amber-700">
+                                  cambia factibilidad: {cmp.was_feasible ? "factible" : "infactible"} → {cmp.is_feasible_now ? "factible" : "infactible"}
+                                </div>
+                              )}
+                              {cmp?.constraints_binding_changes && cmp.constraints_binding_changes.length > 0 && (
+                                <div className="text-[11px] mt-0.5 text-slate-500">
+                                  restricciones que cambian de estado: {cmp.constraints_binding_changes.map((c) => c.constraint).join(", ")}
+                                </div>
+                              )}
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </td>
                   </tr>
@@ -611,6 +640,177 @@ function SensitivityCard({
         <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
           {problemId ? "Pulsa el botón para calcular la sensibilidad real del problema activo." : emptyLabel}
         </div>
+      )}
+    </Card>
+  );
+}
+
+// ─── Vista de una tabla Simplex (snapshot) ─────────────────────────────────────
+function TableauView({ tableau }: { tableau: { headers: string[]; basis: string[]; rows: number[][]; z_row: number[] } }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-[11px] border border-slate-200">
+        <thead>
+          <tr className="bg-slate-100">
+            <th className="px-2 py-1 border border-slate-200 text-left">Base</th>
+            {tableau.headers.map((h) => (
+              <th key={h} className="px-2 py-1 border border-slate-200 font-mono">{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {tableau.rows.map((row, i) => (
+            <tr key={i} className="odd:bg-white even:bg-slate-50">
+              <td className="px-2 py-1 border border-slate-200 font-mono font-semibold text-blue-700">{tableau.basis[i]}</td>
+              {row.map((val, j) => (
+                <td key={j} className="px-2 py-1 border border-slate-200 font-mono text-right">{formatNumber(val, 3)}</td>
+              ))}
+            </tr>
+          ))}
+          <tr className="bg-amber-50">
+            <td className="px-2 py-1 border border-slate-200 font-mono font-semibold">Z</td>
+            {tableau.z_row.map((val, j) => (
+              <td key={j} className="px-2 py-1 border border-slate-200 font-mono text-right">{formatNumber(val, 3)}</td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ─── Bloque de una iteración de Simplex/Gran M/Dos Fases ───────────────────────
+function IterationBlock({ iteration, index }: { iteration: Record<string, any>; index: number }) {
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+      <div className="text-xs font-semibold text-slate-700">Iteración {index + 1}</div>
+      <div className="text-xs text-slate-600">{iteration.note}</div>
+      {iteration.tableau_before && (
+        <div>
+          <div className="text-[11px] text-slate-500 mb-1">Tabla antes del pivoteo</div>
+          <TableauView tableau={iteration.tableau_before} />
+        </div>
+      )}
+      {iteration.tableau_after && (
+        <div>
+          <div className="text-[11px] text-slate-500 mb-1">
+            Tabla después de pivotear (entra <span className="font-mono text-emerald-700">{iteration.entering_variable}</span>, sale <span className="font-mono text-red-700">{iteration.leaving_variable}</span>)
+          </div>
+          <TableauView tableau={iteration.tableau_after} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Tarjeta de procedimiento REAL según el método de LP seleccionado ──────────
+// Corrige el bug de "el selector de método no cambia nada": lee
+// solution.procedures[method] (calculado por Backend/app/solvers/simplex_trace.py)
+// y renderiza la traza real correspondiente a Gráfico/Simplex/Gran M/Dos Fases/Software.
+function MethodProcedureCard({ method, procedures, hasProblem }: { method: string; procedures?: Record<string, any>; hasProblem: boolean }) {
+  const proc = procedures?.[method];
+
+  return (
+    <Card className="p-5">
+      <div className="flex items-center gap-2 mb-3">
+        <span className="w-6 h-6 bg-indigo-600 text-white rounded-full flex items-center justify-center text-xs font-bold">7.1</span>
+        <h3 className="text-sm font-semibold text-slate-800">Procedimiento — {method}</h3>
+      </div>
+
+      {!hasProblem && (
+        <Alert>
+          <AlertTitle>Ejemplo</AlertTitle>
+          <AlertDescription>Resuelve un problema para ver aquí el procedimiento real paso a paso del método seleccionado.</AlertDescription>
+        </Alert>
+      )}
+
+      {hasProblem && !proc && (
+        <div className="text-xs text-slate-500">Este problema aún no tiene una traza calculada para "{method}".</div>
+      )}
+
+      {hasProblem && proc && proc.available === false && (
+        <Alert>
+          <AlertTitle>No disponible para este modelo</AlertTitle>
+          <AlertDescription>{proc.reason}</AlertDescription>
+        </Alert>
+      )}
+
+      {hasProblem && proc && method === "Gráfico" && proc.available && (
+        <div className="space-y-3">
+          <div className="text-xs text-slate-600">
+            Vértices reales de la región factible (intersección de restricciones), evaluando Z en cada uno:
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200">
+                  <th className="px-3 py-2 text-left">{proc.x_variable}</th>
+                  <th className="px-3 py-2 text-left">{proc.y_variable}</th>
+                  <th className="px-3 py-2 text-left">Z</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {proc.feasible_vertices?.map((v: any, i: number) => {
+                  const isOptimal = v.x === proc.optimal_vertex?.x && v.y === proc.optimal_vertex?.y;
+                  return (
+                    <tr key={i} className={isOptimal ? "bg-emerald-50 font-semibold" : ""}>
+                      <td className="px-3 py-2 font-mono">{formatNumber(v.x, 3)}</td>
+                      <td className="px-3 py-2 font-mono">{formatNumber(v.y, 3)}</td>
+                      <td className="px-3 py-2 font-mono">{formatNumber(v.z, 3)} {isOptimal && "← óptimo"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="text-xs text-slate-500">{proc.note}</div>
+        </div>
+      )}
+
+      {hasProblem && proc && method === "Simplex" && proc.available && (
+        <div className="space-y-3">
+          {proc.iterations?.map((it: any, i: number) => <IterationBlock key={i} iteration={it} index={i} />)}
+          <div className="text-xs font-semibold text-emerald-700">Z* = {formatNumber(proc.final_objective_value, 4)}</div>
+        </div>
+      )}
+
+      {hasProblem && proc && method === "Gran M" && proc.available && (
+        <div className="space-y-3">
+          <div className="text-xs text-slate-600">{proc.note} (M = {proc.M?.toLocaleString?.() ?? proc.M})</div>
+          {proc.iterations?.map((it: any, i: number) => <IterationBlock key={i} iteration={it} index={i} />)}
+          <div className="text-xs font-semibold text-emerald-700">Z* = {formatNumber(proc.final_objective_value, 4)}</div>
+        </div>
+      )}
+
+      {hasProblem && proc && method === "Dos Fases" && proc.available && (
+        <div className="space-y-4">
+          <div>
+            <div className="text-xs font-semibold text-slate-700 mb-2">Fase 1 — minimizar suma de artificiales</div>
+            {proc.phase1?.skipped ? (
+              <div className="text-xs text-slate-500">{proc.phase1.note}</div>
+            ) : (
+              <div className="space-y-3">
+                {proc.phase1?.iterations?.map((it: any, i: number) => <IterationBlock key={i} iteration={it} index={i} />)}
+                <div className="text-xs text-slate-600">Suma de artificiales al final de fase 1: {formatNumber(proc.phase1?.sum_artificial_optimal, 4)}</div>
+              </div>
+            )}
+          </div>
+          {proc.phase2_iterations && (
+            <div>
+              <div className="text-xs font-semibold text-slate-700 mb-2">Fase 2 — optimizar el objetivo real</div>
+              <div className="space-y-3">
+                {proc.phase2_iterations.map((it: any, i: number) => <IterationBlock key={i} iteration={it} index={i} />)}
+              </div>
+            </div>
+          )}
+          {proc.final_objective_value != null && (
+            <div className="text-xs font-semibold text-emerald-700">Z* = {formatNumber(proc.final_objective_value, 4)}</div>
+          )}
+        </div>
+      )}
+
+      {hasProblem && proc && method === "Software" && (
+        <div className="text-xs text-slate-600">{proc.note}</div>
       )}
     </Card>
   );
@@ -842,6 +1042,8 @@ function LPModule() {
             </div>
           </Card>
 
+          <MethodProcedureCard method={method} procedures={solution?.procedures} hasProblem={!!problem} />
+
           <Card className="p-5">
             <div className="flex items-center gap-2 mb-3">
               <span className="w-6 h-6 bg-emerald-600 text-white rounded-full flex items-center justify-center text-xs font-bold">8</span>
@@ -904,6 +1106,8 @@ function TransporteModule() {
     costs?: number[][];
   } | undefined;
   const solution = problem?.solution as TransportSolution | undefined;
+  const vam = solution?.procedures?.Vogel;
+  const modi = solution?.procedures?.MODI;
 
   const origins = model?.origins?.length ? model.origins : ["O1", "O2", "O3"];
   const destinations = model?.destinations?.length ? model.destinations : ["D1", "D2", "D3", "D4"];
@@ -1000,11 +1204,32 @@ function TransporteModule() {
               </button>
             ))}
           </div>
-          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
-            <Info size={13} />
-            Método {initMethod}:{" "}
-            {problem && solution ? `solución inicial calculada por el backend. Costo total: $${formatNumber(solution.total_cost ?? solution.objective_value, 4)}` : "generalmente da la mejor solución inicial. Costo total inicial: $470"}
-          </div>
+          {initMethod !== "Vogel" ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
+              <Info size={13} />
+              El backend por ahora solo calcula la traza real del método de Vogel (VAM). Selecciona "Vogel" para ver el paso a paso auténtico.
+            </div>
+          ) : problem && vam ? (
+            <div className="space-y-3">
+              <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
+                <Info size={13} />
+                Costo total de la solución inicial (Vogel): ${formatNumber(vam.total_cost, 4)}
+              </div>
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {vam.steps?.map((step: any, i: number) => (
+                  <div key={i} className="rounded-lg border border-slate-200 p-2 text-[11px] text-slate-600">
+                    <div className="font-semibold text-slate-700">Paso {i + 1}: asigna {step.allocated_units} unidades en (fila {step.selected_row}, columna {step.selected_col}), costo unitario {step.unit_cost}</div>
+                    {step.closed?.length > 0 && <div className="mt-0.5">Se cierra: {step.closed.join(", ")}</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
+              <Info size={13} />
+              Método Vogel: generalmente da la mejor solución inicial. Resuelve un problema para ver la traza real paso a paso.
+            </div>
+          )}
         </Card>
 
         <Card className="p-5">
@@ -1022,6 +1247,28 @@ function TransporteModule() {
               </button>
             ))}
           </div>
+
+          {optMethod !== "MODI" && (
+            <div className="mb-3 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
+              <Info size={13} />
+              El backend calcula la optimización real con MODI (matemáticamente equivalente a Stepping Stone). Selecciona "MODI" para ver el ciclo cerrado de cada mejora.
+            </div>
+          )}
+
+          {optMethod === "MODI" && problem && modi && (
+            <div className="mb-3 space-y-2 max-h-72 overflow-y-auto pr-1">
+              {modi.iterations?.map((it: any, i: number) => (
+                <div key={i} className="rounded-lg border border-slate-200 p-2 text-[11px] text-slate-600">
+                  <div className="font-semibold text-slate-700">Iteración {i + 1}</div>
+                  <div className="mt-0.5">{it.note}</div>
+                </div>
+              ))}
+              {modi.final_total_cost != null && (
+                <div className="text-xs text-slate-500">Costo total tras MODI: ${formatNumber(modi.final_total_cost, 4)}{solution?.procedures?.MODI?.matches_lp === false ? " (⚠ no coincide con el LP; revisar)" : ""}</div>
+              )}
+            </div>
+          )}
+
           <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg">
             <div className="flex items-center justify-between mb-2">
               <span className="text-sm font-semibold text-emerald-800">Solución óptima encontrada</span>
@@ -1035,6 +1282,7 @@ function TransporteModule() {
             </div>
           </div>
         </Card>
+
 
         {solution?.balance_note && (
           <Alert>
@@ -1237,59 +1485,94 @@ function RedesModule() {
 
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Traza del algoritmo</h3>
+          {!problem && (
+            <div className="text-xs text-slate-500 mb-2">Ejemplo — resuelve un problema de redes para ver la traza real (Dijkstra/Kruskal/Ford-Fulkerson/Húngaro).</div>
+          )}
+
           {solution && "assignment" in solution ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200">
-                    {["Trabajador", "Tarea", "Costo"].map((header) => (
-                      <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {solution.assignment.map((assignment) => (
-                    <tr key={`${assignment.worker}-${assignment.task}`}>
-                      <td className="px-3 py-2 font-mono text-slate-700">{assignment.worker}</td>
-                      <td className="px-3 py-2 font-mono text-slate-700">{assignment.task}</td>
-                      <td className="px-3 py-2 font-mono text-slate-700">{formatScalar(assignment.cost)}</td>
-                    </tr>
+            <>
+              {solution.procedure?.steps ? (
+                <div className="space-y-2 mb-3">
+                  {solution.procedure.steps.map((step: any, i: number) => (
+                    <div key={i} className="text-[11px] text-slate-600 rounded border border-slate-200 p-2">
+                      <div className="font-semibold text-slate-700">{step.stage}</div>
+                      <div className="font-mono mt-0.5">costos: {JSON.stringify(step.matrix_after)}</div>
+                    </div>
                   ))}
-                </tbody>
-              </table>
+                </div>
+              ) : null}
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200">
+                      {["Trabajador", "Tarea", "Costo"].map((header) => (
+                        <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {solution.assignment.map((assignment) => (
+                      <tr key={`${assignment.worker}-${assignment.task}`}>
+                        <td className="px-3 py-2 font-mono text-slate-700">{assignment.worker}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{assignment.task}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{formatScalar(assignment.cost)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : solution && "tree_edges" in solution ? (
+            <div className="space-y-1.5">
+              {(solution.procedure?.steps ?? []).map((step: any, i: number) => (
+                <div key={i} className={`text-[11px] px-2 py-1.5 rounded border ${step.accepted ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-slate-200 bg-slate-50 text-slate-500"}`}>
+                  <span className="font-mono font-semibold">{step.edge}</span> (peso {step.weight}): {step.reason}
+                </div>
+              ))}
+              {!solution.procedure?.steps && <div className="text-xs text-slate-500">Sin traza disponible.</div>}
+            </div>
+          ) : solution && "max_flow_value" in solution ? (
+            <div className="space-y-1.5">
+              {(solution.procedure?.steps ?? []).map((step: any, i: number) => (
+                <div key={i} className="text-[11px] px-2 py-1.5 rounded border border-slate-200 bg-slate-50 text-slate-700">
+                  {step.note}
+                </div>
+              ))}
+              {!solution.procedure?.steps && <div className="text-xs text-slate-500">Sin traza disponible.</div>}
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
-                    {["Iter.", "Nodo visitado", "d(A)", "d(B)", "d(C)", "d(D)", "d(E)", "d(F)"].map((header) => (
+                    {["Paso", "Nodo fijado", "d(fijado)", "Relajaciones"].map((header) => (
                       <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {[
-                    ["0", "A", "0", "∞", "∞", "∞", "∞", "∞"],
-                    ["1", "A", "0", "4", "2", "∞", "∞", "∞"],
-                    ["2", "C", "0", "3", "2", "∞", "7", "∞"],
-                    ["3", "B", "0", "3", "2", "6", "7", "∞"],
-                    ["4", "D", "0", "3", "2", "6", "7", "8"],
-                    ["5", "F", "0", "3", "2", "6", "7", "8"],
-                  ].map((row, index) => (
-                    <tr key={index} className={`hover:bg-slate-50 ${index === 5 ? "bg-emerald-50" : ""}`}>
-                      {row.map((cell, cellIndex) => (
-                        <td key={cellIndex} className={`px-3 py-2 font-mono ${cellIndex === 7 && index === 5 ? "font-bold text-emerald-700" : "text-slate-700"}`}>
-                          {cell}
-                        </td>
-                      ))}
+                  {(solution && "procedure" in (solution as any) && (solution as any).procedure?.steps
+                    ? (solution as any).procedure.steps
+                    : []
+                  ).map((step: any, index: number) => (
+                    <tr key={index} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 font-mono text-slate-700">{index}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{step.fixed_node}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{step.fixed_distance}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700 text-[11px]">
+                        {step.relaxations?.map((r: any) => `${r.to}:${r.new_distance}`).join(", ") || "—"}
+                      </td>
                     </tr>
                   ))}
+                  {!(solution && "procedure" in (solution as any) && (solution as any).procedure?.steps) && (
+                    <tr><td colSpan={4} className="px-3 py-4 text-center text-slate-400">Resuelve un problema de ruta más corta para ver la traza real de Dijkstra.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
           )}
         </Card>
+
 
         <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de redes para calcular la sensibilidad de los arcos y pesos." />
       </div>
@@ -1364,13 +1647,50 @@ function ILPModule() {
 
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Árbol Branch & Bound</h3>
-          <div className="p-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 text-sm text-slate-600 leading-relaxed">
-            El backend devuelve la solución entera óptima y la relajación LP, pero no expone el árbol completo de branching. Se mantiene esta sección como referencia visual del proceso.
-          </div>
+          {solution?.branch_and_bound?.nodes?.length ? (
+            <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+              {solution.branch_and_bound.nodes.map((node: any) => (
+                <div
+                  key={node.node_id}
+                  className={`rounded-lg border px-3 py-2 text-xs ${
+                    node.status === "integer_feasible"
+                      ? "border-emerald-300 bg-emerald-50"
+                      : node.status === "bounded" || node.status === "infeasible"
+                        ? "border-red-200 bg-red-50"
+                        : "border-blue-200 bg-blue-50"
+                  }`}
+                  style={{ marginLeft: `${Math.min(node.depth, 6) * 16}px` }}
+                >
+                  <div className="font-semibold text-slate-700">
+                    Nodo {node.node_id} (padre: {node.parent_id ?? "raíz"}) — {node.branch_description}
+                  </div>
+                  {node.relaxation_objective_value != null && (
+                    <div className="font-mono text-slate-600 mt-0.5">Z_relajación = {formatNumber(node.relaxation_objective_value, 4)}</div>
+                  )}
+                  {node.branch_variable && (
+                    <div className="mt-0.5 text-slate-600">
+                      Se ramifica sobre <span className="font-mono">{node.branch_variable}</span> = {formatNumber(node.branch_variable_value, 4)} → hijos: <span className="font-mono">{node.child_left}</span> / <span className="font-mono">{node.child_right}</span>
+                    </div>
+                  )}
+                  {node.pruned && node.prune_reason && (
+                    <div className="mt-0.5 text-slate-500 italic">{node.prune_reason}</div>
+                  )}
+                </div>
+              ))}
+              <div className="text-xs text-slate-500 pt-1">
+                {solution.branch_and_bound.total_nodes_explored} nodos explorados · incumbente Z = {formatNumber(solution.branch_and_bound.incumbent_objective_value, 4)}
+                {solution.branch_and_bound.matches_cbc === false && " (⚠ no coincide exactamente con CBC; revisar límite de nodos)"}
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 text-sm text-slate-600 leading-relaxed">
+              Resuelve un problema ILP para ver aquí el árbol de Branch & Bound real, nodo por nodo (variable ramificada, hijos generados y motivo de cada poda).
+            </div>
+          )}
           <div className="mt-4 flex items-center gap-4 text-xs">
-            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-blue-100 border border-blue-400 inline-block" />Activo</span>
+            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-blue-100 border border-blue-400 inline-block" />Ramificado</span>
             <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-emerald-100 border border-emerald-400 inline-block" />Óptimo entero ★</span>
-            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-red-100 border border-red-400 inline-block" />Infactible ×</span>
+            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-red-100 border border-red-400 inline-block" />Podado / infactible ×</span>
           </div>
         </Card>
 
@@ -1703,6 +2023,22 @@ function InventariosModule() {
                 ))}
               </div>
             </>
+          )}
+        </Card>
+
+        <Card className="p-5">
+          <h3 className="text-sm font-semibold text-slate-800 mb-4">Desarrollo completo de las fórmulas</h3>
+          {solution?.calculation_steps?.length ? (
+            <div className="space-y-3">
+              {solution.calculation_steps.map((step, i) => (
+                <div key={i} className="rounded-lg border border-slate-200 p-3">
+                  <div className="text-xs font-semibold text-slate-700">{step.label}</div>
+                  <FormulaBlock>{`${step.formula}\n${step.substitution}\n${step.result}`}</FormulaBlock>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-xs text-slate-500">Resuelve un problema de inventarios para ver aquí cada fórmula desarrollada paso a paso (fórmula → sustitución numérica → resultado).</div>
           )}
         </Card>
 
