@@ -5,7 +5,7 @@ from app.db.session import get_session
 from app.db.models import Problem, Conversation
 from app.schemas import SolveRequest, SolveResponse, SensitivityResponse
 from app.ai.classifier import classify_and_extract
-from app.ai.analysis import generate_analysis
+from app.ai.analysis import generate_analysis, generate_academic_sensitivity
 from app.ai.client import MissingApiKeyError
 from app.solvers.registry import get_solver, default_sensitivity_paths
 from app.solvers.sensitivity import parametric_sensitivity
@@ -105,7 +105,19 @@ def run_sensitivity(problem_id: int, session: Session = Depends(get_session)):
     session.add(problem)
     session.commit()
 
-    return SensitivityResponse(problem_id=problem_id, sensitivity=result)
+    # Generar análisis de sensibilidad textual y académico a pedido del usuario
+    try:
+        academic_text = generate_academic_sensitivity(
+            statement=problem.statement,
+            solution=problem.get_solution(),
+            sensitivity=result
+        )
+    except MissingApiKeyError:
+        academic_text = "Se requiere una API Key de Gemini para el análisis."
+    except Exception as e:
+        academic_text = f"Error al generar el análisis: {str(e)}"
+
+    return SensitivityResponse(problem_id=problem_id, sensitivity=result, ai_analysis=academic_text)
 
 
 @router.get("/{problem_id}")

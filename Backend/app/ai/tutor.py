@@ -33,8 +33,8 @@ MODULE_LABELS = {
 
 TUTOR_TOOLS = [
     {
-        "name": "recalculate_model",
-        "description": "Vuelve a resolver EL MISMO problema pero con uno o más parámetros modificados. Úsala siempre que el estudiante pregunte '¿y si...?', '¿cuánto sería si...?', o pida verificar el efecto de cambiar un dato (por ejemplo 'qué pasaría si aumento la demanda a 200'). NUNCA calcules mentalmente el nuevo resultado: siempre usa esta tool.",
+        "name": "update_problem_permanently",
+        "description": "Modifica PERMANENTEMENTE los parámetros del problema actual y lo vuelve a resolver. Úsala cuando el estudiante te pida explícitamente cambiar el modelo (ej: 'cambia la restricción a <= 60', 'añade un costo de 5'). El cambio se guardará y la pantalla principal del estudiante se actualizará automáticamente con el nuevo problema resuelto.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -82,34 +82,30 @@ ANÁLISIS YA ENTREGADO AL ESTUDIANTE (no lo repitas, continúa desde ahí):
 {analysis}
 
 REGLAS ABSOLUTAS:
-1. PROHIBIDO INVENTAR NÚMEROS o estimar de memoria. Si la pregunta implica un "¿y si...?", \
-un cambio de parámetro, o pedir un recálculo, SIEMPRE usa la tool recalculate_model para \
-obtener el número real (nunca calcules el nuevo resultado tú mismo, ni siquiera "a ojo").
+1. PROHIBIDO INVENTAR NÚMEROS o estimar de memoria. Si el estudiante pide cambiar el modelo (ej. añadir restricción, cambiar demanda), SIEMPRE usa la tool update_problem_permanently para obtener el número real y guardar el cambio. (nunca calcules el nuevo resultado tú mismo, ni siquiera "a ojo").
 2. Si preguntan por sensibilidad, elasticidad, o qué parámetro es más crítico, usa \
 run_sensitivity_analysis (o refiérete al análisis ya entregado si ya responde la pregunta \
 con datos reales).
 3. PROHIBIDO RESUMIR CÁLCULOS: cuando dés un número (Z, costo, Q*, etc.) muestra la \
 sustitución completa paso a paso (fórmula → números reales → cada operación → resultado), \
 igual que en el análisis inicial.
-4. Cuando ejecutes recalculate_model, el resultado te llega con la solución nueva completa; \
+4. Cuando ejecutes update_problem_permanently, el resultado te llega con la solución nueva completa; \
 compárala explícitamente contra la solución original: qué variable cambió, si entró o salió \
 alguna variable de la base, si cambió alguna restricción activa, y cómo cambió el valor \
-óptimo. No te limites a reportar el nuevo número: explica el porqué del cambio.
-5. Sé socrático: antes de dar la respuesta directa, guía el razonamiento con preguntas cortas \
-del tipo "¿qué crees que pasaría con la restricción de horas-máquina si...?", y luego \
-confirma o corrige con el resultado real ya calculado.
+óptimo. No te limites a reportar el nuevo número: explica el porqué del cambio. Notifica al usuario que su modelo fue actualizado en la pantalla principal.
+5. REGLA CRÍTICA: Cuando el usuario solicite un cambio en los parámetros del modelo, ESTÁS OBLIGADO A EJECUTAR la tool `update_problem_permanently`. NO calcules la nueva solución tú mismo. NO asumas los resultados. DEBES llamar a la herramienta para que el cambio se guarde en la base de datos y se refleje en la pantalla del usuario. Una vez que la herramienta te devuelva la respuesta, explícale el resultado al usuario de forma clara y pedagógica.
 6. Sé claro y no excesivamente largo, pero nunca sacrifiques un cálculo por brevedad. \
 Responde en español, salvo que te pidan otro idioma.
 """
 
 
-def _execute_tool(tool_name: str, tool_input: dict, module_type: str, params: dict) -> dict:
-    solver = get_solver(module_type)
+def _execute_tool(tool_name: str, tool_input: dict, session: Any, problem: Any) -> dict:
+    solver = get_solver(problem.module_type)
+    params = problem.get_params()
 
-    if tool_name == "recalculate_model":
+    if tool_name == "update_problem_permanently":
         overrides = tool_input.get("overrides", {})
-        if module_type == "lp":
-            return lp_solver.resolve_with_overrides(params, overrides)
+        
         import copy
         new_params = copy.deepcopy(params)
         for path, value in overrides.items():
@@ -122,10 +118,29 @@ def _execute_tool(tool_name: str, tool_input: dict, module_type: str, params: di
                 target[int(last)] = value
             else:
                 target[last] = value
-        return solver(new_params)
+                
+        # Resolve with new params
+        new_solution = solver(new_params)
+        
+        # Calculate new sensitivity
+        paths = default_sensitivity_paths(problem.module_type, new_params)
+        new_sensitivity = parametric_sensitivity(new_params, solver, paths)
+        
+        # Save to DB
+        problem.set_params(new_params)
+        problem.set_solution(new_solution)
+        problem.set_sensitivity(new_sensitivity)
+        
+        # Clear analysis because it's stale (or we could regen it)
+        problem.set_analysis("")
+        
+        session.add(problem)
+        session.commit()
+        
+        return {"status": "success", "new_solution": new_solution}
 
     if tool_name == "run_sensitivity_analysis":
-        paths = default_sensitivity_paths(module_type, params)
+        paths = default_sensitivity_paths(problem.module_type, params)
         return parametric_sensitivity(params, solver, paths)
 
     return {"error": f"Tool desconocida: {tool_name}"}
@@ -141,11 +156,8 @@ def _history_to_gemini_contents(history: list[dict[str, str]], user_message: str
 
 
 def chat_turn(
-    statement: str,
-    module_type: str,
-    params: dict,
-    solution: dict,
-    analysis: str,
+    session: Any,
+    problem: Any,
     history: list[dict[str, str]],  # [{"role": "user"/"assistant", "content": "..."}]
     user_message: str,
 ) -> dict[str, Any]:
@@ -159,11 +171,11 @@ def chat_turn(
     para que el frontend muestre "la IA recalculó esto" con evidencia).
     """
     system = SYSTEM_TEMPLATE.format(
-        module_label=MODULE_LABELS.get(module_type, module_type),
-        statement=statement,
-        params=params,
-        solution=solution,
-        analysis=analysis or "(aún no se ha generado un análisis previo)",
+        module_label=MODULE_LABELS.get(problem.module_type, problem.module_type),
+        statement=problem.statement,
+        params=problem.get_params(),
+        solution=problem.get_solution() or {},
+        analysis=problem.get_analysis() or "(aún no se ha generado un análisis previo)",
     )
 
     contents = _history_to_gemini_contents(history, user_message)
@@ -197,7 +209,7 @@ def chat_turn(
             tool_schema = _TUTOR_TOOL_LOOKUP.get(tool_name, {}).get("input_schema")
             raw_args = call.get("args", {}) or {}
             tool_input = normalize_gemini_args(tool_schema, raw_args) if tool_schema else raw_args
-            result = _execute_tool(tool_name, tool_input, module_type, params)
+            result = _execute_tool(tool_name, tool_input, session, problem)
             tool_calls_log.append({"tool": tool_name, "input": tool_input, "result": result})
             response_parts.append({
                 "functionResponse": {

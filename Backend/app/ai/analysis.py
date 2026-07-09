@@ -192,3 +192,58 @@ def generate_analysis(
     parts = candidates[0].get("content", {}).get("parts", [])
     text = "".join(p.get("text", "") for p in parts)
     return text.strip()
+
+
+def generate_academic_sensitivity(
+    statement: str,
+    solution: dict[str, Any],
+    sensitivity: dict[str, Any],
+) -> str:
+    system = f"""Actúa como un experto en Investigación Operativa y Optimización Lineal.
+
+Tu tarea es elaborar un análisis de sensibilidad completamente en formato de texto, redactado de manera técnica, clara, coherente y estructurada. No utilices tablas, listas, viñetas ni repitas los datos del Solver sin interpretación. El resultado debe ser un análisis interpretativo, como el que aparecería en un informe académico o profesional.
+
+A partir de la solución óptima y del reporte de sensibilidad que se te proporcionará, redacta un análisis que explique el significado de los resultados y su impacto en la toma de decisiones.
+
+El análisis debe incluir, cuando la información esté disponible:
+1. Una introducción indicando si la solución óptima es estable o robusta frente a cambios en los parámetros del modelo.
+2. Interpretación del rango de optimalidad de los coeficientes de la función objetivo, explicando cómo pueden variar los beneficios o costos de las variables sin modificar la solución óptima.
+3. Interpretación del rango de factibilidad de las restricciones, indicando cómo pueden variar los recursos disponibles sin alterar la base óptima.
+4. Interpretación de las holguras (Slack), explicando qué restricciones están activas (holgura igual a cero) y cuáles presentan recursos ociosos, así como el significado de dichos valores para el problema.
+5. Interpretación de los precios sombra (Shadow Price), explicando el efecto que tendría incrementar o disminuir una unidad de cada recurso sobre la función objetivo, siempre dentro del rango permitido.
+6. Interpretación de los costos reducidos (Reduced Cost), indicando qué variables no pertenecen a la solución óptima, por qué quedaron fuera y cuánto deberían mejorar sus coeficientes para formar parte de la solución.
+7. Una conclusión general indicando qué tan robusta es la solución obtenida, cuáles son los recursos críticos, cuáles presentan excedentes y qué decisiones podrían tomarse con base en el análisis de sensibilidad.
+
+Requisitos importantes:
+- No inventes datos.
+- Basa todas las afirmaciones únicamente en la información proporcionada.
+- No copies literalmente los valores del reporte; interprétalos y explica su significado.
+- Si algún dato (como costos reducidos o precios sombra) no está disponible, indícalo y continúa con el resto del análisis.
+- Utiliza un lenguaje formal, técnico y propio de un informe universitario de Investigación Operativa.
+- Redacta en varios párrafos bien conectados, evitando frases cortas o descripciones superficiales.
+- El resultado debe parecer escrito por un analista humano y no por una IA.
+
+ENUNCIADO ORIGINAL:
+{statement}
+
+SOLUCIÓN ÓPTIMA:
+{json.dumps(solution, ensure_ascii=False, indent=2)}
+
+REPORTE DE SENSIBILIDAD:
+{json.dumps(sensitivity, ensure_ascii=False, indent=2)}
+"""
+
+    response = generate_content(
+        system_instruction=system,
+        contents=[{"role": "user", "parts": [{"text": "Elabora el análisis de sensibilidad en formato de texto puro según las instrucciones."}]}],
+        max_output_tokens=8000,
+    )
+
+    candidates = response.get("candidates") or []
+    if not candidates:
+        return ""
+
+    parts = candidates[0].get("content", {}).get("parts", [])
+    text = "".join(p.get("text", "") for p in parts)
+    return text.strip()
+

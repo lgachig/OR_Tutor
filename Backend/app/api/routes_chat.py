@@ -26,11 +26,8 @@ def send_message(req: ChatRequest, session: Session = Depends(get_session)):
 
     try:
         result = chat_turn(
-            statement=problem.statement,
-            module_type=problem.module_type,
-            params=problem.get_params(),
-            solution=problem.get_solution() or {},
-            analysis=problem.get_analysis() or "",
+            session=session,
+            problem=problem,
             history=history,
             user_message=req.message,
         )

@@ -30,6 +30,7 @@ import {
   runSensitivity,
   sendChatMessage,
   solveProblem,
+  getProblem,
 } from "../lib/api";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -102,12 +103,28 @@ function formatScalar(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function renderValue(value: unknown): string {
+function renderValue(value: unknown, parentKey?: string): string {
   if (Array.isArray(value)) {
-    return value.map((item) => formatScalar(item)).join(", ");
+    if (parentKey === "constraints") {
+      return value.map((c) => {
+        if (c && typeof c === "object" && "name" in c && "relation" in c && "rhs" in c) {
+          const coefs = Object.entries((c as any).coefficients || {}).map(([k, v]) => `${v}${k}`).join(" + ");
+          return `[${(c as any).name}] ${coefs} ${(c as any).relation} ${(c as any).rhs}`;
+        }
+        return renderValue(c);
+      }).join("  |  ");
+    }
+    return value.map((item) => renderValue(item)).join(", ");
+  }
+  if (parentKey === "objective" && value && typeof value === "object") {
+    const o = value as any;
+    const coefs = Object.entries(o.coefficients || {}).map(([k, v]) => `${v}${k}`).join(" + ");
+    return `${o.sense === "max" ? "MAX" : "MIN"} Z = ${coefs}`;
   }
   if (value && typeof value === "object") {
-    return JSON.stringify(value);
+    return Object.entries(value)
+      .map(([k, v]) => `${k}: ${renderValue(v)}`)
+      .join(" | ");
   }
   return formatScalar(value);
 }
@@ -142,7 +159,7 @@ function ProgressBar({ value, color = "blue" }: { value: number; color?: string 
 
 function FormulaBlock({ children }: { children: React.ReactNode }) {
   return (
-    <div className="bg-slate-950 border border-slate-700 rounded-lg p-4 font-mono text-sm text-emerald-400 leading-relaxed overflow-x-auto">
+    <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 font-mono text-sm text-slate-800 leading-relaxed overflow-x-auto shadow-inner">
       {children}
     </div>
   );
@@ -169,22 +186,15 @@ type ChatMessage = {
 };
 
 function AIChatPanel({ module, conversationId }: { module: string; conversationId?: number | null }) {
+  const { activeProblem, setActiveProblem } = useAppContext();
+  const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const presets: Record<string, string[]> = {
-    "Prog. Lineal": ["¿Están bien definidas mis variables?", "Valida mi función objetivo", "¿Cuáles restricciones me faltan?", "Hazme preguntas orientadoras", "Detecta errores en mi modelo"],
-    "Transporte": ["¿Está balanceado mi problema?", "¿Qué método inicial usar?", "¿Cómo aplico MODI?", "Verifica mi matriz de costos", "¿Cuándo usar destino ficticio?"],
-    "Redes": ["¿Cómo identifico la fuente?", "¿Qué algoritmo aplica aquí?", "Verifica mi grafo", "¿Cómo interpreto el flujo?", "Detecta errores en el árbol"],
-    "PL Entera": ["¿Debo usar variable binaria?", "¿Cómo ramificar en B&B?", "Compara con relajación LP", "¿Cuál es la brecha de optimalidad?", "Valida integridad"],
-    "Prog. Dinámica": ["¿Cómo definir las etapas?", "¿Cuál es mi función de retorno?", "Verifica la recursión", "Traza la política óptima", "¿Por qué usar DP aquí?"],
-    "Inventarios": ["¿Es aplicable el EOQ?", "¿Cómo calculo el punto de reorden?", "Verifica mis supuestos", "¿Cuándo usar EOQ con faltantes?", "Interpreta la curva de costo"],
-  };
 
-  const modulePresets = presets[module] || presets["Prog. Lineal"];
 
   useEffect(() => {
     if (!conversationId) {
@@ -240,6 +250,19 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
           toolCalls: response.tool_calls,
         },
       ]);
+      
+      if (response.tool_calls && response.tool_calls.some((t) => t.tool === "update_problem_permanently")) {
+        const pid = activeProblem?.id || activeProblem?.problem_id;
+        if (pid) {
+          getProblem(pid).then((newProblem) => {
+            setActiveProblem({
+              ...newProblem,
+              problem_id: newProblem.id,
+              conversation_id: activeProblem.conversation_id,
+            } as any);
+          }).catch(console.error);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo enviar el mensaje");
       setMessages((current) => current.slice(0, -1));
@@ -248,15 +271,26 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
     }
   }
 
+  if (!isOpen) {
+    return (
+      <button 
+        onClick={() => setIsOpen(true)}
+        className="fixed bottom-6 right-6 w-14 h-14 bg-blue-600 rounded-full shadow-lg flex items-center justify-center text-white hover:bg-blue-700 transition-colors z-50 cursor-pointer"
+      >
+        <MessageSquare size={24} />
+      </button>
+    );
+  }
+
   return (
-    <div className="flex flex-col h-full bg-white border-l border-slate-200">
+    <div className="fixed bottom-6 right-6 w-96 h-[600px] max-h-[85vh] bg-white border border-slate-200 rounded-xl shadow-2xl flex flex-col z-50 overflow-hidden">
       <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center gap-2">
         <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
         <span className="text-sm font-semibold text-slate-800">IA Socrática</span>
         <Badge color="green">Activo</Badge>
         {conversationId ? <Badge color="blue">Conversación #{conversationId}</Badge> : <Badge color="gray">Sin problema activo</Badge>}
-        <button className="ml-auto text-slate-400 hover:text-slate-600 transition-colors">
-          <Save size={14} />
+        <button onClick={() => setIsOpen(false)} className="ml-auto text-slate-400 hover:text-slate-600 transition-colors cursor-pointer p-1">
+          <X size={16} />
         </button>
       </div>
 
@@ -308,20 +342,6 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
         )}
       </div>
 
-      <div className="px-3 py-2 border-t border-slate-100">
-        <div className="flex flex-wrap gap-1.5">
-          {modulePresets.map((preset) => (
-            <button
-              key={preset}
-              onClick={() => send(preset)}
-              disabled={!conversationId || sending}
-              className="text-[11px] px-2.5 py-1 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 border border-slate-200 hover:border-blue-200 rounded-full text-slate-600 transition-all cursor-pointer disabled:opacity-50"
-            >
-              {preset}
-            </button>
-          ))}
-        </div>
-      </div>
 
       <div className="p-3 border-t border-slate-200">
         <div className="flex gap-2 items-end">
@@ -515,11 +535,17 @@ function SensitivityCard({
   title?: string;
   emptyLabel?: string;
 }) {
-  const [data, setData] = useState<SensitivityResponse["sensitivity"] | null>(null);
+  const [data, setData] = useState<SensitivityResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const sensitivityRows = data?.parameters ?? [];
+  const sensitivityRows = data?.sensitivity?.parameters ?? [];
+
+  useEffect(() => {
+    if (problemId && !data && !loading && !error) {
+      void handleRun();
+    }
+  }, [problemId]);
 
   async function handleRun() {
     if (!problemId || loading) return;
@@ -527,7 +553,7 @@ function SensitivityCard({
     setError(null);
     try {
       const result = await runSensitivity(problemId);
-      setData(result.sensitivity);
+      setData(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo calcular la sensibilidad");
     } finally {
@@ -572,6 +598,10 @@ function SensitivityCard({
           <Skeleton className="h-8 w-full" />
           <Skeleton className="h-8 w-full" />
           <Skeleton className="h-20 w-full" />
+        </div>
+      ) : data?.ai_analysis ? (
+        <div className="mt-4 p-6 rounded-xl border border-slate-200 bg-white shadow-sm text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
+          {data.ai_analysis}
         </div>
       ) : sensitivityRows.length > 0 ? (
         <div className="mt-4 space-y-4">
@@ -956,9 +986,9 @@ function LPModule() {
                 {(["MAX", "MIN"] as const).map((type) => (
                   <button
                     key={type}
-                    onClick={() => setObjType(type)}
-                    className={`px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                      objType === type ? "bg-blue-600 text-white" : "bg-white text-slate-600 hover:bg-slate-50"
+                    disabled
+                    className={`px-4 py-2 text-xs font-semibold transition-colors cursor-not-allowed ${
+                      objType === type ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-400 opacity-50"
                     }`}
                   >
                     {type}
@@ -975,15 +1005,15 @@ function LPModule() {
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">5</span>
               <h3 className="text-sm font-semibold text-slate-800">Restricciones</h3>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200">
-                    {["Nombre", "Expresión", "Tipo", "RHS"].map((header) => (
-                      <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
-                    ))}
-                  </tr>
-                </thead>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200">
+                {["Nombre", "Expresión", "Tipo", "Límite"].map((header) => (
+                  <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
+                ))}
+              </tr>
+            </thead>
                 <tbody className="divide-y divide-slate-100">
                   {constraints.map((constraint) => (
                     <tr key={`${constraint.name}-${constraint.rhs}`} className="hover:bg-slate-50">
@@ -1071,14 +1101,12 @@ function LPModule() {
           </Card>
 
           <SensitivityCard
+            key={JSON.stringify(problem?.params)}
             problemId={problem?.problem_id ?? null}
             emptyLabel="Resuelve un problema de programación lineal para calcular precios sombra y elasticidades reales."
           />
         </div>
-
-        <div className="w-80 flex-shrink-0 flex flex-col">
-          <AIChatPanel module={moduleTitle} conversationId={problem?.conversation_id ?? null} />
-        </div>
+        <AIChatPanel module={moduleTitle} conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
   );
@@ -1283,10 +1311,7 @@ function TransporteModule() {
           </Alert>
         )}
 
-        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de transporte para calcular la sensibilidad de costos y ofertas/demandas." />
-      </div>
-
-      <div className="w-80 flex-shrink-0 flex flex-col">
+        <SensitivityCard key={JSON.stringify(problem?.params)} problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de transporte para calcular la sensibilidad de costos y ofertas/demandas." />
         <AIChatPanel module="Transporte" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
@@ -1566,10 +1591,7 @@ function RedesModule() {
         </Card>
 
 
-        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de redes para calcular la sensibilidad de los arcos y pesos." />
-      </div>
-
-      <div className="w-80 flex-shrink-0 flex flex-col">
+        <SensitivityCard key={JSON.stringify(problem?.params)} problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de redes para calcular la sensibilidad de los arcos y pesos." />
         <AIChatPanel module="Redes" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
@@ -1709,10 +1731,7 @@ function ILPModule() {
           </div>
         </Card>
 
-        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema ILP para calcular sensibilidad sobre coeficientes objetivo." />
-      </div>
-
-      <div className="w-80 flex-shrink-0 flex flex-col">
+        <SensitivityCard key={JSON.stringify(problem?.params)} problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema ILP para calcular sensibilidad sobre coeficientes objetivo." />
         <AIChatPanel module="PL Entera" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
@@ -1844,10 +1863,7 @@ function DinamicaModule() {
           </div>
         </Card>
 
-        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de programación dinámica para medir sensibilidad sobre la tabla de retornos." />
-      </div>
-
-      <div className="w-80 flex-shrink-0 flex flex-col">
+        <SensitivityCard key={JSON.stringify(problem?.params)} problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de programación dinámica para medir sensibilidad sobre la tabla de retornos." />
         <AIChatPanel module="Prog. Dinámica" conversationId={problem?.conversation_id ?? null} />
       </div>
     </div>
@@ -2058,7 +2074,7 @@ function InventariosModule() {
           </div>
         </Card>
 
-        <SensitivityCard problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de inventarios para calcular sensibilidad de D, S, H, C, B o p." />
+        <SensitivityCard key={JSON.stringify(problem?.params)} problemId={problem?.problem_id ?? null} emptyLabel="Resuelve un problema de inventarios para calcular sensibilidad de D, S, H, C, B o p." />
       </div>
 
       <div className="w-80 flex-shrink-0 flex flex-col">
@@ -2538,7 +2554,26 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
   const [selected, setSelected] = useState<ModuleType | "">("");
   const [result, setResult] = useState<SolveResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let interval: number;
+    if (loading) {
+      setProgress(0);
+      interval = window.setInterval(() => {
+        setProgress((prev) => {
+          if (prev < 30) return prev + 2;
+          if (prev < 60) return prev + 1;
+          if (prev < 90) return prev + 0.5;
+          return prev;
+        });
+      }, 300);
+    } else {
+      setProgress(100);
+    }
+    return () => clearInterval(interval);
+  }, [loading]);
 
   const models = [
     { id: "lp" as ModuleType, name: "Programación Lineal", desc: "Variables continuas, función objetivo lineal, restricciones lineales", color: "blue" },
@@ -2626,12 +2661,22 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
             )}
             
             {loading && (
-              <div className="mt-4 p-4 border border-blue-200 bg-blue-50 rounded-xl flex items-center gap-4 animate-pulse">
-                <Loader2 className="animate-spin text-blue-600 flex-shrink-0" size={28} />
-                <div>
-                  <h3 className="text-sm font-bold text-blue-900 mb-0.5">Resolviendo problema...</h3>
-                  <p className="text-xs text-blue-800 opacity-80">Espera un momento. La IA está analizando el enunciado, extrayendo parámetros y resolviendo el modelo matemático.</p>
+              <div className="mt-4 p-4 border border-blue-200 bg-blue-50 rounded-xl">
+                <div className="flex items-center gap-4 mb-3">
+                  <Loader2 className="animate-spin text-blue-600 flex-shrink-0" size={24} />
+                  <div>
+                    <h3 className="text-sm font-bold text-blue-900 mb-0.5">
+                      {progress < 30 ? "Analizando el enunciado..." :
+                       progress < 60 ? "Extrayendo parámetros matemáticos..." :
+                       "Resolviendo el modelo y redactando informe..."}
+                    </h3>
+                    <p className="text-xs text-blue-800 opacity-80">Por favor, espera. Este proceso requiere varios cálculos y análisis de IA.</p>
+                  </div>
                 </div>
+                <div className="w-full bg-blue-100 rounded-full h-2.5">
+                  <div className="bg-blue-600 h-2.5 rounded-full transition-all duration-300 ease-out" style={{ width: `${Math.min(progress, 100)}%` }}></div>
+                </div>
+                <div className="text-[10px] text-right text-blue-700 mt-1">{Math.floor(progress)}%</div>
               </div>
             )}
 
@@ -2705,14 +2750,26 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {Object.entries(extractedParams).map(([key, value]) => (
+                  {Object.entries(extractedParams).map(([key, value]) => {
+                    const paramTranslations: Record<string, string> = {
+                      origins: "Orígenes",
+                      destinations: "Destinos",
+                      supply: "Oferta",
+                      demand: "Demanda",
+                      costs: "Costos unitarios",
+                      variables: "Variables",
+                      objective: "Objetivo",
+                      constraints: "Restricciones",
+                    };
+                    return (
                     <tr key={key} className="hover:bg-slate-50">
-                      <td className="px-3 py-2 font-mono text-slate-700">{key}</td>
-                      <td className="px-3 py-2 font-mono text-slate-700">{renderValue(value)}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{paramTranslations[key] ?? key}</td>
+                      <td className="px-3 py-2 font-mono text-slate-700 whitespace-pre-wrap">{renderValue(value, key)}</td>
                       <td className="px-3 py-2 font-mono text-slate-500">—</td>
                       <td className="px-3 py-2 font-mono text-emerald-600 font-bold">✓</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2763,10 +2820,6 @@ const navItems: { id: Screen; icon: React.ElementType; label: string }[] = [
   { id: "ilp", icon: Binary, label: "PL Entera" },
   { id: "dinamica", icon: GitBranch, label: "Prog. Dinámica" },
   { id: "inventarios", icon: Package, label: "Inventarios" },
-  { id: "chat", icon: MessageSquare, label: "Chat IA" },
-  { id: "registro", icon: FileText, label: "Registro IA" },
-  { id: "biblioteca", icon: BookOpen, label: "Biblioteca" },
-  { id: "configuracion", icon: Settings, label: "Configuración" },
 ];
 
 function Sidebar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen) => void }) {
@@ -2792,11 +2845,7 @@ function Sidebar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen)
           <NavItem key={item.id} item={item} active={screen === item.id} onClick={() => setScreen(item.id)} />
         ))}
         <div className="px-2 py-1.5 mt-2 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Módulos</div>
-        {navItems.slice(1, 7).map((item) => (
-          <NavItem key={item.id} item={item} active={screen === item.id} onClick={() => setScreen(item.id)} />
-        ))}
-        <div className="px-2 py-1.5 mt-2 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Herramientas</div>
-        {navItems.slice(7).map((item) => (
+        {navItems.slice(1).map((item) => (
           <NavItem key={item.id} item={item} active={screen === item.id} onClick={() => setScreen(item.id)} />
         ))}
       </nav>

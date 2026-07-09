@@ -21,6 +21,7 @@ class SolveResponse(BaseModel):
 class SensitivityResponse(BaseModel):
     problem_id: int
     sensitivity: dict[str, Any]
+    ai_analysis: Optional[str] = None
 
 
 class ChatRequest(BaseModel):

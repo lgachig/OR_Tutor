@@ -306,6 +306,7 @@ export interface SensitivityResponse {
     base_objective_value: number | null;
     parameters: SensitivityParameter[];
   };
+  ai_analysis?: string;
 }
 
 export interface ChatRequest {
@@ -377,7 +378,9 @@ export function runSensitivity(problemId: number) {
 }
 
 export function getProblem(problemId: number) {
-  return requestJson<ProblemDetails>(`/api/problems/${problemId}`);
+  return requestJson<ProblemDetails>(`/api/problems/${problemId}?t=${Date.now()}`, {
+    cache: "no-store",
+  });
 }
 
 export function sendChatMessage(conversationId: number, message: string) {
