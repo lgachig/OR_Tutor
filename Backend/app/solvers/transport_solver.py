@@ -89,6 +89,11 @@ def solve_transport(model: dict[str, Any]) -> dict[str, Any]:
             procedures["MODI"].get("final_total_cost") is not None
             and abs(procedures["MODI"]["final_total_cost"] - round(float(res.fun), 4)) < 1e-2
         )
+        if "Stepping Stone" in procedures and not procedures["Stepping Stone"].get("error"):
+            procedures["Stepping Stone"]["matches_lp"] = (
+                procedures["Stepping Stone"].get("final_total_cost") is not None
+                and abs(procedures["Stepping Stone"]["final_total_cost"] - round(float(res.fun), 4)) < 1e-2
+            )
     except Exception as exc:  # noqa: BLE001
         procedures = {"error": str(exc)}
 

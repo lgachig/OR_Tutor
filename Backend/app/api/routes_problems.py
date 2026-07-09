@@ -112,8 +112,8 @@ def run_sensitivity(problem_id: int, session: Session = Depends(get_session)):
             solution=problem.get_solution(),
             sensitivity=result
         )
-    except MissingApiKeyError:
-        academic_text = "Se requiere una API Key de Gemini para el análisis."
+    except MissingApiKeyError as e:
+        academic_text = str(e)
     except Exception as e:
         academic_text = f"Error al generar el análisis: {str(e)}"
 

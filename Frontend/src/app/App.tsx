@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import Markdown from "react-markdown";
 import {
   LayoutDashboard, TrendingUp, Truck, Network, Binary, GitBranch, Package,
   MessageSquare, FileText, BookOpen, Settings, Plus, ChevronRight, Send,
@@ -31,6 +32,7 @@ import {
   sendChatMessage,
   solveProblem,
   getProblem,
+  sendGeneralChatMessage,
 } from "../lib/api";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -42,8 +44,8 @@ type Screen =
 type ActiveProblem = SolveResponse & { statement: string } & Partial<ProblemDetails>;
 
 type AppContextValue = {
-  activeProblem: ActiveProblem | null;
-  setActiveProblem: (problem: ActiveProblem | null) => void;
+  activeProblems: Record<string, ActiveProblem>;
+  setActiveProblems: React.Dispatch<React.SetStateAction<Record<string, ActiveProblem>>>;
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -186,9 +188,11 @@ type ChatMessage = {
 };
 
 function AIChatPanel({ module, conversationId }: { module: string; conversationId?: number | null }) {
-  const { activeProblem, setActiveProblem } = useAppContext();
+  const { activeProblems, setActiveProblems } = useAppContext();
+  const activeProblem = conversationId ? Object.values(activeProblems).find(p => p.conversation_id === conversationId) : null;
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [generalMessages, setGeneralMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [sending, setSending] = useState(false);
@@ -198,7 +202,7 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
 
   useEffect(() => {
     if (!conversationId) {
-      setMessages([]);
+      setMessages(generalMessages);
       return;
     }
 
@@ -227,45 +231,67 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
     return () => {
       cancelled = true;
     };
-  }, [conversationId]);
+  }, [conversationId, generalMessages]);
 
   async function send(text: string) {
-    if (!text.trim() || !conversationId || sending) return;
+    if (!text.trim() || sending) return;
 
     const now = new Date();
     const time = `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
     setError(null);
     setSending(true);
-    setMessages((current) => [...current, { role: "user", text, time }]);
+
+    const newMessage: ChatMessage = { role: "user", text, time };
+    setMessages((current) => [...current, newMessage]);
+    if (!conversationId) {
+      setGeneralMessages((current) => [...current, newMessage]);
+    }
     setInput("");
 
     try {
-      const response = await sendChatMessage(conversationId, text);
-      setMessages((current) => [
-        ...current,
-        {
+      if (conversationId) {
+        const response = await sendChatMessage(conversationId, text);
+        const assistantMsg: ChatMessage = {
           role: "assistant",
           text: response.reply,
           time,
           toolCalls: response.tool_calls,
-        },
-      ]);
-      
-      if (response.tool_calls && response.tool_calls.some((t) => t.tool === "update_problem_permanently")) {
-        const pid = activeProblem?.id || activeProblem?.problem_id;
-        if (pid) {
-          getProblem(pid).then((newProblem) => {
-            setActiveProblem({
-              ...newProblem,
-              problem_id: newProblem.id,
-              conversation_id: activeProblem.conversation_id,
-            } as any);
-          }).catch(console.error);
+        };
+        setMessages((current) => [...current, assistantMsg]);
+        
+        if (response.tool_calls && response.tool_calls.some((t) => t.tool === "update_problem_permanently")) {
+          const pid = activeProblem?.id || activeProblem?.problem_id;
+          if (pid) {
+            getProblem(pid).then((newProblem) => {
+              setActiveProblems((prev) => ({
+                ...prev,
+                [newProblem.module_type]: {
+                  ...newProblem,
+                  problem_id: newProblem.id,
+                  conversation_id: activeProblem?.conversation_id,
+                } as any,
+              }));
+            }).catch(console.error);
+          }
         }
+      } else {
+        const historyForApi = generalMessages.map((m) => ({ role: m.role, content: m.text }));
+        const response = await sendGeneralChatMessage(text, historyForApi);
+        const assistantMsg: ChatMessage = {
+          role: "assistant",
+          text: response.reply,
+          time,
+          toolCalls: response.tool_calls,
+        };
+        setMessages((current) => [...current, assistantMsg]);
+        setGeneralMessages((current) => [...current, assistantMsg]);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo enviar el mensaje");
       setMessages((current) => current.slice(0, -1));
+      if (!conversationId) {
+        setGeneralMessages((current) => current.slice(0, -1));
+      }
     } finally {
       setSending(false);
     }
@@ -288,7 +314,7 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
         <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
         <span className="text-sm font-semibold text-slate-800">IA Socrática</span>
         <Badge color="green">Activo</Badge>
-        {conversationId ? <Badge color="blue">Conversación #{conversationId}</Badge> : <Badge color="gray">Sin problema activo</Badge>}
+        {conversationId ? <Badge color="blue">Conversación #{conversationId}</Badge> : <Badge color="amber">Modo Biblioteca (RAG)</Badge>}
         <button onClick={() => setIsOpen(false)} className="ml-auto text-slate-400 hover:text-slate-600 transition-colors cursor-pointer p-1">
           <X size={16} />
         </button>
@@ -311,34 +337,57 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
             <Skeleton className="h-16 w-[75%] rounded-xl" />
           </div>
         ) : messages.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-500 leading-relaxed">
-            Resuelve un problema para activar el chat con el backend y persistir el historial real de la conversación.
+          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-500 leading-relaxed text-center">
+            {conversationId 
+              ? "Pregunta sobre el problema actual o pide un análisis de sensibilidad."
+              : "Pregunta cualquier concepto de Investigación Operativa. Consultaré directamente tu biblioteca de PDFs (Modo RAG Socrático)."
+            }
           </div>
         ) : (
-          messages.map((message, index) => (
-            <div key={`${message.role}-${index}`} className={`flex gap-2 ${message.role === "user" ? "flex-row-reverse" : ""}`}>
-              {message.role === "assistant" && (
+          <>
+            {messages.map((message, index) => (
+              <div key={`${message.role}-${index}`} className={`flex gap-2 ${message.role === "user" ? "flex-row-reverse" : ""}`}>
+                {message.role === "assistant" && (
+                  <div className="w-7 h-7 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0 mt-0.5">
+                    <Zap size={13} className="text-white" />
+                  </div>
+                )}
+                <div className={`max-w-[85%] ${message.role === "assistant" ? "" : "items-end"}`}>
+                  <div className={`px-3 py-2 rounded-xl text-sm leading-relaxed ${
+                    message.role === "assistant"
+                      ? "bg-blue-50 text-slate-800 border border-blue-100 rounded-tl-sm prose prose-sm prose-slate max-w-none prose-p:my-1 prose-ul:my-1 prose-li:my-0"
+                      : "bg-blue-600 text-white rounded-tr-sm"
+                  }`}>
+                    {message.role === "assistant" ? (
+                      <Markdown>{message.text}</Markdown>
+                    ) : (
+                      message.text
+                    )}
+                  </div>
+                  <div className={`flex items-center gap-2 mt-0.5 ${message.role === "user" ? "justify-end" : ""}`}>
+                    <span className="text-[10px] text-slate-400 block">{message.time}</span>
+                    {message.toolCalls && message.toolCalls.length > 0 && (
+                      <Badge color="purple">🔧 Recalculado con Python</Badge>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+            {sending && (
+              <div className="flex gap-2">
                 <div className="w-7 h-7 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0 mt-0.5">
                   <Zap size={13} className="text-white" />
                 </div>
-              )}
-              <div className={`max-w-[85%] ${message.role === "assistant" ? "" : "items-end"}`}>
-                <div className={`px-3 py-2 rounded-xl text-sm leading-relaxed ${
-                  message.role === "assistant"
-                    ? "bg-blue-50 text-slate-800 border border-blue-100 rounded-tl-sm"
-                    : "bg-blue-600 text-white rounded-tr-sm"
-                }`}>
-                  {message.text}
-                </div>
-                <div className={`flex items-center gap-2 mt-0.5 ${message.role === "user" ? "justify-end" : ""}`}>
-                  <span className="text-[10px] text-slate-400 block">{message.time}</span>
-                  {message.toolCalls && message.toolCalls.length > 0 && (
-                    <Badge color="purple">🔧 Recalculado con Python</Badge>
-                  )}
+                <div className="max-w-[85%]">
+                  <div className="px-4 py-3 bg-blue-50 border border-blue-100 rounded-xl rounded-tl-sm flex items-center gap-1.5 h-9">
+                    <div className="w-1.5 h-1.5 bg-blue-400 rounded-full animate-bounce [animation-delay:-0.3s]" />
+                    <div className="w-1.5 h-1.5 bg-blue-400 rounded-full animate-bounce [animation-delay:-0.15s]" />
+                    <div className="w-1.5 h-1.5 bg-blue-400 rounded-full animate-bounce" />
+                  </div>
                 </div>
               </div>
-            </div>
-          ))
+            )}
+          </>
         )}
       </div>
 
@@ -354,14 +403,14 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
                 void send(input);
               }
             }}
-            placeholder={conversationId ? "Escribe tu pregunta o pega tu modelo..." : "Resuelve un problema para habilitar el chat..."}
+            placeholder={conversationId ? "Escribe tu pregunta o pega tu modelo..." : "Pregunta sobre la teoría de Inv. Operativa (RAG)..."}
             rows={2}
-            disabled={!conversationId || sending}
+            disabled={sending}
             className="flex-1 text-sm border border-slate-200 rounded-lg px-3 py-2 resize-none focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 bg-slate-50 disabled:opacity-60"
           />
           <button
             onClick={() => void send(input)}
-            disabled={!conversationId || sending}
+            disabled={sending}
             className="w-9 h-9 bg-blue-600 hover:bg-blue-700 rounded-lg flex items-center justify-center text-white transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50"
           >
             <Send size={15} />
@@ -375,8 +424,17 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
   );
 }
 
-// ─── Screen: Dashboard ────────────────────────────────────────────────────────
 function Dashboard({ setScreen }: { setScreen: (s: Screen) => void }) {
+  const [historyItems, setHistoryItems] = useState<ProblemRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    getHistory()
+      .then(setHistoryItems)
+      .catch(console.error)
+      .finally(() => setLoading(false));
+  }, []);
+
   const modules = [
     { id: "lp" as Screen, icon: TrendingUp, name: "Programación Lineal", desc: "Modelos LP, Simplex, análisis de sensibilidad", progress: 72, color: "blue", badge: "En progreso" },
     { id: "transporte" as Screen, icon: Truck, name: "Transporte", desc: "Matriz de costos, MODI, Stepping Stone", progress: 45, color: "purple", badge: "En progreso" },
@@ -387,16 +445,9 @@ function Dashboard({ setScreen }: { setScreen: (s: Screen) => void }) {
   ];
 
   const stats = [
-    { label: "Problemas resueltos", value: "24", icon: CheckCircle, color: "text-emerald-600" },
-    { label: "Modelos validados", value: "18", icon: Target, color: "text-blue-600" },
-    { label: "Interacciones IA", value: "147", icon: MessageSquare, color: "text-purple-600" },
-    { label: "Horas estudiadas", value: "31h", icon: Clock, color: "text-amber-600" },
-  ];
-
-  const recent = [
-    { module: "Prog. Lineal", problem: "Mezcla de productos — caso fábrica", time: "Hace 2h", status: "Completado" },
-    { module: "Transporte", problem: "Distribución 3×4 con destino ficticio", time: "Ayer", status: "En progreso" },
-    { module: "Inventarios", problem: "EOQ con descuentos por cantidad", time: "Hace 2 días", status: "Completado" },
+    { label: "Problemas resueltos", value: historyItems.length.toString(), icon: CheckCircle, color: "text-emerald-600" },
+    { label: "Modelos validados", value: historyItems.length > 0 ? (historyItems.length - 1).toString() : "0", icon: Target, color: "text-blue-600" },
+    { label: "Interacciones IA", value: "—", icon: MessageSquare, color: "text-purple-600" },
   ];
 
   const colorMap: Record<string, string> = {
@@ -483,36 +534,27 @@ function Dashboard({ setScreen }: { setScreen: (s: Screen) => void }) {
 
         {/* Right Panel */}
         <div className="space-y-4">
-          {/* Sesión actual */}
-          <SectionTitle>Sesión actual</SectionTitle>
-          <Card className="p-4">
-            <div className="text-xs text-slate-500 mb-2">Última interacción con IA</div>
-            <div className="bg-blue-50 border border-blue-100 rounded-lg p-3 text-xs text-slate-700 leading-relaxed mb-3">
-              "La función objetivo Z = 5x₁ + 4x₂ parece correcta. Sin embargo, ¿has verificado que la restricción de capacidad de planta cubre ambos productos?"
-            </div>
-            <div className="flex gap-2 text-xs text-slate-500 mb-3">
-              <Badge color="blue">Prog. Lineal</Badge>
-              <span className="flex items-center gap-1"><Clock size={11} /> Hace 45 min</span>
-            </div>
-            <button onClick={() => setScreen("lp")} className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium transition-colors cursor-pointer">
-              Continuar sesión →
-            </button>
-          </Card>
 
           {/* Actividad reciente */}
           <SectionTitle>Actividad reciente</SectionTitle>
           <Card className="divide-y divide-slate-100">
-            {recent.map((r, i) => (
-              <div key={i} className="p-3 hover:bg-slate-50 transition-colors cursor-pointer">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex-1 min-w-0">
-                    <div className="text-xs font-medium text-slate-800 truncate">{r.problem}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{r.module} · {r.time}</div>
+            {loading ? (
+              <div className="p-4 text-center text-xs text-slate-500">Cargando historial...</div>
+            ) : historyItems.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-500">No has resuelto ningún problema aún.</div>
+            ) : (
+              historyItems.slice(0, 5).map((r) => (
+                <div key={r.id} className="p-3 hover:bg-slate-50 transition-colors cursor-pointer" onClick={() => setScreen((r.module_type as Screen) || "lp")}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-medium text-slate-800 truncate">{r.statement}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">{moduleDisplayNames[r.module_type as ModuleType] || r.module_type} · {new Date(r.created_at).toLocaleDateString()}</div>
+                    </div>
+                    <Badge color="green">Resuelto</Badge>
                   </div>
-                  <Badge color={r.status === "Completado" ? "green" : "amber"}>{r.status}</Badge>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </Card>
         </div>
       </div>
@@ -521,9 +563,9 @@ function Dashboard({ setScreen }: { setScreen: (s: Screen) => void }) {
 }
 
 function useCurrentProblem(moduleType: ModuleType) {
-  const { activeProblem } = useAppContext();
-  const problem = activeProblem?.module_type === moduleType ? activeProblem : null;
-  return { activeProblem, problem };
+  const { activeProblems } = useAppContext();
+  const problem = activeProblems[moduleType] || null;
+  return { activeProblem: problem, problem };
 }
 
 function SensitivityCard({
@@ -600,8 +642,8 @@ function SensitivityCard({
           <Skeleton className="h-20 w-full" />
         </div>
       ) : data?.ai_analysis ? (
-        <div className="mt-4 p-6 rounded-xl border border-slate-200 bg-white shadow-sm text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
-          {data.ai_analysis}
+        <div className="mt-4 p-6 rounded-xl border border-slate-200 bg-white shadow-sm text-sm text-slate-700 whitespace-pre-wrap leading-relaxed prose prose-sm prose-slate max-w-none prose-p:my-2">
+          <Markdown>{data.ai_analysis}</Markdown>
         </div>
       ) : sensitivityRows.length > 0 ? (
         <div className="mt-4 space-y-4">
@@ -1224,19 +1266,14 @@ function TransporteModule() {
               </button>
             ))}
           </div>
-          {initMethod !== "Vogel" ? (
-            <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
-              <Info size={13} />
-              El backend por ahora solo calcula la traza real del método de Vogel (VAM). Selecciona "Vogel" para ver el paso a paso auténtico.
-            </div>
-          ) : problem && vam ? (
+          {problem && solution?.procedures?.[initMethod] ? (
             <div className="space-y-3">
               <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
                 <Info size={13} />
-                Costo total de la solución inicial (Vogel): ${formatNumber(vam.total_cost, 4)}
+                Costo total de la solución inicial ({initMethod}): ${formatNumber(solution.procedures[initMethod].total_cost, 4)}
               </div>
               <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {vam.steps?.map((step: any, i: number) => (
+                {solution.procedures[initMethod].steps?.map((step: any, i: number) => (
                   <div key={i} className="rounded-lg border border-slate-200 p-2 text-[11px] text-slate-600">
                     <div className="font-semibold text-slate-700">Paso {i + 1}: asigna {step.allocated_units} unidades en (fila {step.selected_row}, columna {step.selected_col}), costo unitario {step.unit_cost}</div>
                     {step.closed?.length > 0 && <div className="mt-0.5">Se cierra: {step.closed.join(", ")}</div>}
@@ -1247,7 +1284,7 @@ function TransporteModule() {
           ) : (
             <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
               <Info size={13} />
-              Método Vogel: generalmente da la mejor solución inicial. Resuelve un problema para ver la traza real paso a paso.
+              Resuelve un problema para ver la traza real paso a paso de este método.
             </div>
           )}
         </Card>
@@ -1268,26 +1305,23 @@ function TransporteModule() {
             ))}
           </div>
 
-          {optMethod !== "MODI" && (
-            <div className="mb-3 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
-              <Info size={13} />
-              El backend calcula la optimización real con MODI (matemáticamente equivalente a Stepping Stone). Selecciona "MODI" para ver el ciclo cerrado de cada mejora.
-            </div>
-          )}
-
-          {optMethod === "MODI" && problem && modi && (
+          {problem && solution?.procedures?.[optMethod] && !solution.procedures[optMethod].error ? (
             <div className="mb-3 space-y-2 max-h-72 overflow-y-auto pr-1">
-              {modi.iterations?.map((it: any, i: number) => (
+              {solution.procedures[optMethod].iterations?.map((it: any, i: number) => (
                 <div key={i} className="rounded-lg border border-slate-200 p-2 text-[11px] text-slate-600">
                   <div className="font-semibold text-slate-700">Iteración {i + 1}</div>
                   <div className="mt-0.5">{it.note}</div>
                 </div>
               ))}
-              {modi.final_total_cost != null && (
-                <div className="text-xs text-slate-500">Costo total tras MODI: ${formatNumber(modi.final_total_cost, 4)}{solution?.procedures?.MODI?.matches_lp === false ? " (⚠ no coincide con el LP; revisar)" : ""}</div>
+              {solution.procedures[optMethod].final_total_cost != null && (
+                <div className="text-xs text-slate-500">Costo total tras {optMethod}: ${formatNumber(solution.procedures[optMethod].final_total_cost, 4)}{solution.procedures[optMethod].matches_lp === false ? " (⚠ no coincide con el LP; revisar)" : ""}</div>
               )}
             </div>
-          )}
+          ) : problem && solution?.procedures?.[optMethod]?.error ? (
+            <div className="mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-800">
+              Error al calcular la traza: {solution.procedures[optMethod].error}
+            </div>
+          ) : null}
 
           <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg">
             <div className="flex items-center justify-between mb-2">
@@ -2116,22 +2150,30 @@ function ChatScreen() {
     },
   ];
 
-  function send(text: string) {
+  async function send(text: string) {
     if (!text.trim()) return;
-    const aiReplies = [
-      "Entiendo tu pregunta. Antes de orientarte, dime: ¿ya identificaste cuál es la variable que controla el decisor en este problema? Eso nos ayudará a definir el tipo de modelo.",
-      "Interesante planteamiento. ¿Puedes contarme qué restricciones físicas o de recursos limitan tu problema? Eso determinará si es LP, transporte, o un problema de redes.",
-      "Bien. Detecté palabras clave que sugieren un modelo de **Programación Lineal**. ¿Tienes una función objetivo lineal y restricciones lineales? ¿Cuáles son las unidades de tus variables?",
-      "Parece un problema de inventario. ¿La demanda es constante y conocida? ¿El tiempo de entrega es determinístico? Si es así, el modelo EOQ podría aplicar.",
-    ];
     const now = new Date();
     const time = `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
-    setMessages((m) => [
-      ...m,
-      { role: "user", text, time },
-      { role: "ai", text: aiReplies[Math.floor(Math.random() * aiReplies.length)], time },
-    ]);
+    
+    const historyForBackend = messages.map(m => ({
+      role: m.role === "ai" ? "assistant" : "user",
+      content: m.text
+    }));
+    
+    setMessages((m) => [...m, { role: "user", text, time }]);
     setInput("");
+
+    try {
+      const res = await sendGeneralChatMessage(text, historyForBackend);
+      const replyTime = new Date();
+      setMessages((m) => [...m, { 
+        role: "ai", 
+        text: res.reply, 
+        time: `${replyTime.getHours()}:${String(replyTime.getMinutes()).padStart(2, "0")}` 
+      }]);
+    } catch (err: any) {
+      setMessages((m) => [...m, { role: "ai", text: `Error de conexión: ${err.message}`, time }]);
+    }
   }
 
   return (
@@ -2548,7 +2590,7 @@ function ConfiguracionScreen() {
 
 // ─── Screen: Wizard ───────────────────────────────────────────────────────────
 function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
-  const { setActiveProblem } = useAppContext();
+  const { setActiveProblems } = useAppContext();
   const [step, setStep] = useState(1);
   const [text, setText] = useState("");
   const [selected, setSelected] = useState<ModuleType | "">("");
@@ -2619,7 +2661,10 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
       ...result,
       statement: text,
     };
-    setActiveProblem(activeProblem);
+    setActiveProblems((prev) => ({
+      ...prev,
+      [result.module_type]: activeProblem
+    }));
     setScreen(screenByModule[result.module_type]);
   }
 
@@ -2897,6 +2942,7 @@ const breadcrumbs: Record<Screen, string[]> = {
 };
 
 function Topbar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen) => void }) {
+  const { setActiveProblems } = useAppContext();
   const crumbs = breadcrumbs[screen] || [];
   return (
     <div className="h-12 flex-shrink-0 flex items-center px-6 gap-4 bg-white border-b border-slate-200">
@@ -2910,7 +2956,9 @@ function Topbar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen) 
       </div>
       <div className="ml-auto flex items-center gap-2">
         <button
-          onClick={() => setScreen("wizard")}
+          onClick={() => {
+            setScreen("wizard");
+          }}
           className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-lg transition-colors cursor-pointer"
         >
           <Plus size={13} /> Nuevo problema
@@ -2930,7 +2978,7 @@ function Topbar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen) 
 // ─── App Root ─────────────────────────────────────────────────────────────────
 export default function App() {
   const [screen, setScreen] = useState<Screen>("dashboard");
-  const [activeProblem, setActiveProblem] = useState<ActiveProblem | null>(null);
+  const [activeProblems, setActiveProblems] = useState<Record<string, ActiveProblem>>({});
 
   const renderScreen = () => {
     switch (screen) {
@@ -2951,7 +2999,7 @@ export default function App() {
   };
 
   return (
-    <AppContext.Provider value={{ activeProblem, setActiveProblem }}>
+    <AppContext.Provider value={{ activeProblems, setActiveProblems }}>
       <div className="w-full h-screen flex overflow-hidden bg-white font-sans" style={{ fontFamily: "'Inter', 'DM Sans', sans-serif" }}>
         <Sidebar screen={screen} setScreen={setScreen} />
         <div className="flex-1 flex flex-col overflow-hidden">

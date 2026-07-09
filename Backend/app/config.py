@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_api_keys: str = ""  # "key1,key2,key3" — tiene prioridad sobre gemini_api_key si viene con más de una key
     gemini_model: str = "gemini-2.5-flash"
+    
+    groq_api_key: str = ""
+    groq_model: str = "llama3-70b-8192"
 
     database_url: str = "sqlite:///./or_tutor.db"
 

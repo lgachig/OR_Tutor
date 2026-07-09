@@ -20,7 +20,7 @@ STR = {"type": "string"}
 LP_TOOL = {
     "name": "submit_lp_model",
     "description": "Usar cuando el problema es de Programación Lineal clásica: variables continuas, función objetivo lineal (maximizar o minimizar), restricciones lineales de recursos.",
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "variables": {"type": "array", "items": STR, "description": "Nombres cortos de variables, ej. ['x1','x2']"},
@@ -54,7 +54,7 @@ LP_TOOL = {
 TRANSPORT_TOOL = {
     "name": "submit_transport_model",
     "description": "Usar cuando el problema es de Transporte: distribuir bienes desde orígenes (con oferta limitada) hacia destinos (con demanda) minimizando el costo total.",
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "origins": {"type": "array", "items": STR},
@@ -70,7 +70,7 @@ TRANSPORT_TOOL = {
 NETWORK_TOOL = {
     "name": "submit_network_model",
     "description": "Usar cuando el problema es de Redes/Grafos: ruta más corta, árbol de expansión mínima, flujo máximo, flujo de costo mínimo, o asignación.",
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "subtype": {"type": "string", "enum": ["shortest_path", "mst", "max_flow", "min_cost_flow", "assignment"]},
@@ -97,7 +97,7 @@ NETWORK_TOOL = {
 ILP_TOOL = {
     "name": "submit_ilp_model",
     "description": "Usar cuando el problema requiere variables ENTERAS o BINARIAS (decisiones sí/no, selección de proyectos, unidades no fraccionables que requieren Branch & Bound).",
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "variables": {"type": "array", "items": STR},
@@ -132,7 +132,7 @@ ILP_TOOL = {
 DP_TOOL = {
     "name": "submit_dp_model",
     "description": "Usar cuando el problema es secuencial por ETAPAS y se resuelve con Programación Dinámica: asignar un recurso limitado entre varias etapas/actividades maximizando (o minimizando) el retorno total.",
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "sense": {"type": "string", "enum": ["max", "min"]},
@@ -151,7 +151,7 @@ DP_TOOL = {
 INVENTORY_TOOL = {
     "name": "submit_inventory_model",
     "description": "Usar cuando el problema es de gestión de INVENTARIOS: lote económico de pedido (EOQ), con faltantes planeados, con descuentos por cantidad, lote de producción (EPQ), o punto de reorden.",
-    "input_schema": {
+    "parameters": {
         "type": "object",
         "properties": {
             "subtype": {"type": "string", "enum": ["eoq_basic", "eoq_backorders", "eoq_discounts", "epq", "reorder_point"]},

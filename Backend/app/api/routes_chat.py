@@ -3,11 +3,26 @@ from sqlmodel import Session, select
 
 from app.db.session import get_session
 from app.db.models import Problem, Conversation, Message
-from app.schemas import ChatRequest, ChatResponse
-from app.ai.tutor import chat_turn
+from app.schemas import ChatRequest, ChatResponse, GeneralChatRequest
+from app.ai.tutor import chat_turn, chat_turn_general
 from app.ai.client import MissingApiKeyError
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+
+@router.post("/general", response_model=ChatResponse)
+def send_general_message(req: GeneralChatRequest):
+    try:
+        result = chat_turn_general(
+            history=req.history,
+            user_message=req.message,
+        )
+    except MissingApiKeyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Error en el chat con IA: {exc}") from exc
+    
+    return ChatResponse(reply=result["reply"], tool_calls=[])
 
 
 @router.post("", response_model=ChatResponse)

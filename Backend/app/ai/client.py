@@ -23,33 +23,119 @@ from app.ai.key_manager import (
     key_manager,
 )
 
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
-
 class MissingApiKeyError(RuntimeError):
-    """Se lanza cuando no hay ninguna GEMINI_API_KEY configurada, o cuando
-    todas las configuradas agotaron su cuota.
+    pass
 
-    A propósito NO hacemos fallback silencioso a datos inventados: si
-    no hay forma de llamar a la IA real, la app debe decirlo claro en
-    vez de resolver con supuestos/heurísticas de relleno.
-    """
-
-
-class GeminiAPIError(RuntimeError):
-    """La API de Gemini respondió con un error HTTP (no relacionado a
-    cuota) o algo no parseable."""
-
+class LLMAPIError(RuntimeError):
+    pass
 
 def has_ai_configured() -> bool:
-    return key_manager.has_keys()
+    from app.config import settings
+    return bool(settings.groq_api_key)
 
 
 def _do_request(api_key: str, payload: dict, use_model: str) -> dict:
     request = Request(
-        f"{GEMINI_BASE_URL}/models/{use_model}:generateContent?key={api_key}",
+        f"{GROQ_BASE_URL}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}"
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=60) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            usage = result.get("usage", {})
+            if usage:
+                print(f"📊 [Groq API] Tokens consumidos - Prompt: {usage.get('prompt_tokens', 0)} | Respuesta: {usage.get('completion_tokens', 0)} | TOTAL: {usage.get('total_tokens', 0)}")
+            return result
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise LLMAPIError(f"Groq devolvió HTTP {exc.code}: {detail}") from exc
+    except URLError as exc:
+        raise LLMAPIError(f"No se pudo contactar a Groq: {exc}") from exc
+    except (json.JSONDecodeError, TimeoutError, OSError) as exc:
+        raise LLMAPIError(f"Respuesta inesperada de Groq: {exc}") from exc
+
+
+def generate_content(
+    *,
+    messages: list[dict],
+    tools: list[dict] | None = None,
+    tool_choice: dict | str | None = None,
+    model: str | None = None,
+    temperature: float = 0.2,
+    max_tokens: int = 2000,
+) -> dict:
+    from app.config import settings
+
+    use_model = model or settings.groq_model
+    api_key = settings.groq_api_key
+    if not api_key:
+        raise MissingApiKeyError("GROQ_API_KEY no configurada. Obtenla en console.groq.com")
+
+    payload: dict = {
+        "model": use_model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if tools:
+        # OpenAI/Groq espera un array de objetos con "type": "function"
+        payload["tools"] = [{"type": "function", "function": t} for t in tools]
+    if tool_choice:
+        payload["tool_choice"] = tool_choice
+
+    return _do_request(api_key, payload, use_model)
+
+
+def get_embeddings(texts: list[str]) -> list[list[float]]:
+    """
+    Convierte una lista de textos en una lista de vectores numéricos usando
+    el modelo gemini-embedding-2.
+    """
+    from app.config import settings
+
+    if not texts:
+        return []
+
+    requests = [
+        {
+            "model": "models/gemini-embedding-2",
+            "content": {"parts": [{"text": text}]}
+        }
+        for text in texts
+    ]
+
+    payload = {"requests": requests}
+
+    try:
+        # Llamamos a batchEmbedContents
+        response = key_manager.call_with_rotation(
+            lambda api_key: _do_batch_embed(api_key, payload)
+        )
+        return [
+            emb["values"] for emb in response.get("embeddings", [])
+        ]
+    except NoApiKeysAvailableError as exc:
+        raise MissingApiKeyError(str(exc)) from exc
+    except AllKeysExhaustedError as exc:
+        raise MissingApiKeyError(str(exc)) from exc
+
+
+def _do_batch_embed(api_key: str, payload: dict) -> dict:
+    request = Request(
+        f"{GEMINI_BASE_URL}/models/gemini-embedding-2:batchEmbedContents",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key
+        },
         method="POST",
     )
     try:
@@ -57,52 +143,8 @@ def _do_request(api_key: str, payload: dict, use_model: str) -> dict:
             return json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        # Propagamos el código HTTP en el mensaje para que key_manager pueda
-        # detectar 429 (cuota) y decidir si vale la pena rotar de key.
         raise GeminiAPIError(f"Gemini devolvió HTTP {exc.code}: {detail}") from exc
     except URLError as exc:
         raise GeminiAPIError(f"No se pudo contactar a Gemini: {exc}") from exc
     except (json.JSONDecodeError, TimeoutError, OSError) as exc:
         raise GeminiAPIError(f"Respuesta inesperada de Gemini: {exc}") from exc
-
-
-def generate_content(
-    *,
-    system_instruction: str,
-    contents: list[dict],
-    tools: list[dict] | None = None,
-    tool_config: dict | None = None,
-    model: str | None = None,
-    temperature: float = 0.2,
-    max_output_tokens: int = 2000,
-) -> dict:
-    """
-    Llama a POST /v1beta/models/{model}:generateContent y devuelve el
-    JSON crudo de la respuesta (ya decodificado). Lanza MissingApiKeyError
-    si no hay ninguna key disponible (o todas agotaron cuota), o
-    GeminiAPIError si la API responde con un error no relacionado a cuota.
-    """
-    from app.config import settings
-
-    use_model = model or settings.gemini_model
-
-    payload: dict = {
-        "system_instruction": {"parts": [{"text": system_instruction}]},
-        "contents": contents,
-        "generationConfig": {
-            "temperature": temperature,
-            "topP": 0.9,
-            "maxOutputTokens": max_output_tokens,
-        },
-    }
-    if tools:
-        payload["tools"] = tools
-    if tool_config:
-        payload["tool_config"] = tool_config
-
-    try:
-        return key_manager.call_with_rotation(lambda api_key: _do_request(api_key, payload, use_model))
-    except NoApiKeysAvailableError as exc:
-        raise MissingApiKeyError(str(exc)) from exc
-    except AllKeysExhaustedError as exc:
-        raise MissingApiKeyError(str(exc)) from exc

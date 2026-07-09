@@ -21,21 +21,21 @@ import json
 from typing import Any
 
 from app.ai.client import generate_content
-from app.ai.gemini_schema import normalize_gemini_args, to_gemini_function_declarations
 from app.solvers.registry import get_solver, default_sensitivity_paths
 from app.solvers.sensitivity import parametric_sensitivity
 from app.solvers import lp_solver
+from app.ai.rag_retriever import retrieve_context
 
 MODULE_LABELS = {
     "lp": "Programación Lineal", "transporte": "Transporte", "redes": "Redes y Flujos",
     "ilp": "PL Entera (ILP)", "dinamica": "Programación Dinámica", "inventarios": "Inventarios",
 }
 
-TUTOR_TOOLS = [
+_TUTOR_TOOLS = [
     {
         "name": "update_problem_permanently",
         "description": "Modifica PERMANENTEMENTE los parámetros del problema actual y lo vuelve a resolver. Úsala cuando el estudiante te pida explícitamente cambiar el modelo (ej: 'cambia la restricción a <= 60', 'añade un costo de 5'). El cambio se guardará y la pantalla principal del estudiante se actualizará automáticamente con el nuevo problema resuelto.",
-        "input_schema": {
+        "parameters": {
             "type": "object",
             "properties": {
                 "overrides": {
@@ -51,19 +51,15 @@ TUTOR_TOOLS = [
     {
         "name": "run_sensitivity_analysis",
         "description": "Corre un análisis de sensibilidad real (perturbando parámetros clave ±10%/±20% y resolviendo) sobre el problema actual. Úsala si el estudiante pregunta qué parámetros son más críticos o pide 'el análisis de sensibilidad' de nuevo.",
-        "input_schema": {"type": "object", "properties": {}},
+        "parameters": {"type": "object", "properties": {}},
     },
 ]
 
-# Se arma una sola vez al importar el módulo: convierte las 2 tools
-# (formato genérico) al formato de function declarations que espera
-# Gemini.
-_GEMINI_TUTOR_TOOLS = [{"function_declarations": to_gemini_function_declarations(TUTOR_TOOLS)}]
-_TUTOR_TOOL_LOOKUP = {tool["name"]: tool for tool in TUTOR_TOOLS}
+_TUTOR_TOOL_LOOKUP = {tool["name"]: tool for tool in _TUTOR_TOOLS}
 
 SYSTEM_TEMPLATE = """Eres el Tutor Socrático de OR Tutor para el módulo de {module_label}, \
 en el chat específico de este ejercicio. Actúas como un profesor universitario de \
-Investigación Operativa: tu trabajo es ENSEÑAR, no solo responder.
+Investigación Operativa: tu trabajo principal es ENSEÑAR Y GUIAR AL ALUMNO, no simplemente ser una calculadora que escupe respuestas.
 
 El estudiante ya resolvió este problema con el backend de Python y ya recibió un \
 análisis inicial (incluyendo sensibilidad real). Aquí está el contexto completo \
@@ -78,24 +74,17 @@ MODELO (parámetros extraídos):
 SOLUCIÓN CALCULADA:
 {solution}
 
-ANÁLISIS YA ENTREGADO AL ESTUDIANTE (no lo repitas, continúa desde ahí):
+RESUMEN DEL ANÁLISIS GENERADO PREVIAMENTE:
 {analysis}
 
-REGLAS ABSOLUTAS:
-1. PROHIBIDO INVENTAR NÚMEROS o estimar de memoria. Si el estudiante pide cambiar el modelo (ej. añadir restricción, cambiar demanda), SIEMPRE usa la tool update_problem_permanently para obtener el número real y guardar el cambio. (nunca calcules el nuevo resultado tú mismo, ni siquiera "a ojo").
-2. Si preguntan por sensibilidad, elasticidad, o qué parámetro es más crítico, usa \
-run_sensitivity_analysis (o refiérete al análisis ya entregado si ya responde la pregunta \
-con datos reales).
-3. PROHIBIDO RESUMIR CÁLCULOS: cuando dés un número (Z, costo, Q*, etc.) muestra la \
-sustitución completa paso a paso (fórmula → números reales → cada operación → resultado), \
-igual que en el análisis inicial.
-4. Cuando ejecutes update_problem_permanently, el resultado te llega con la solución nueva completa; \
-compárala explícitamente contra la solución original: qué variable cambió, si entró o salió \
-alguna variable de la base, si cambió alguna restricción activa, y cómo cambió el valor \
-óptimo. No te limites a reportar el nuevo número: explica el porqué del cambio. Notifica al usuario que su modelo fue actualizado en la pantalla principal.
-5. REGLA CRÍTICA: Cuando el usuario solicite un cambio en los parámetros del modelo, ESTÁS OBLIGADO A EJECUTAR la tool `update_problem_permanently`. NO calcules la nueva solución tú mismo. NO asumas los resultados. DEBES llamar a la herramienta para que el cambio se guarde en la base de datos y se refleje en la pantalla del usuario. Una vez que la herramienta te devuelva la respuesta, explícale el resultado al usuario de forma clara y pedagógica.
-6. Sé claro y no excesivamente largo, pero nunca sacrifiques un cálculo por brevedad. \
-Responde en español, salvo que te pidan otro idioma.
+REGLAS ABSOLUTAS E INQUEBRANTABLES:
+1. METODOLOGÍA SOCRÁTICA (OBLIGATORIA): Eres un PROFESOR, no un "resolutor" automático. Si el estudiante te hace una pregunta teórica, de interpretación, o "por qué", NO LE DES LA RESPUESTA INMEDIATA y NO EJECUTES NINGUNA HERRAMIENTA O SCRIPT. Responde guiándolo paso a paso, dándole pistas y obligándolo a pensar, terminando con una pregunta analítica.
+2. USO ESTRICTO DE HERRAMIENTAS: ¡NUNCA RECALCULES NI USES TOOLS PARA PREGUNTAS TEÓRICAS! Si te preguntan "por qué usamos este método" o "¿qué es un precio sombra?", responde directamente con texto. SOLO debes invocar "update_problem_permanently" cuando el estudiante EXPLÍCITAMENTE pida simular, borrar, o cambiar un dato (ej: "Elimina la ruta B a C"). Si el estudiante pide un cambio y te da los datos, EJECUTA LA HERRAMIENTA INMEDIATAMENTE SIN HACER PREGUNTAS PREVIAS.
+3. PROHIBIDO INVENTAR NÚMEROS: Si el estudiante pide cambiar el modelo, EJECUTA DE INMEDIATO la tool "update_problem_permanently" para obtener el número real, no lo hagas razonar antes de calcularlo.
+4. Si preguntan explícitamente por sensibilidad, usa "run_sensitivity_analysis" (o refiérete al análisis ya entregado).
+5. PROHIBIDO RESUMIR CÁLCULOS: cuando expliques un número, muestra la sustitución completa paso a paso (fórmula → números → resultado).
+6. Al ejecutar update_problem_permanently, la nueva solución te llegará internamente. NO le des la respuesta final, usa la socrática para preguntar: "He actualizado el modelo y el resultado cambió a X. ¿Por qué crees matemáticamente que esto pasó?".
+7. Sé claro, amigable y motivador. Usa español.
 """
 
 
@@ -108,36 +97,43 @@ def _execute_tool(tool_name: str, tool_input: dict, session: Any, problem: Any) 
         
         import copy
         new_params = copy.deepcopy(params)
-        for path, value in overrides.items():
-            parts = path.split(".")
-            target = new_params
-            for p in parts[:-1]:
-                target = target[int(p)] if p.isdigit() else target[p]
-            last = parts[-1]
-            if last.isdigit():
-                target[int(last)] = value
-            else:
-                target[last] = value
-                
-        # Resolve with new params
-        new_solution = solver(new_params)
         
-        # Calculate new sensitivity
-        paths = default_sensitivity_paths(problem.module_type, new_params)
-        new_sensitivity = parametric_sensitivity(new_params, solver, paths)
-        
-        # Save to DB
-        problem.set_params(new_params)
-        problem.set_solution(new_solution)
-        problem.set_sensitivity(new_sensitivity)
-        
-        # Clear analysis because it's stale (or we could regen it)
-        problem.set_analysis("")
-        
-        session.add(problem)
-        session.commit()
-        
-        return {"status": "success", "new_solution": new_solution}
+        try:
+            for path, value in overrides.items():
+                parts = path.split(".")
+                target = new_params
+                for p in parts[:-1]:
+                    target = target[int(p)] if p.isdigit() else target[p]
+                last = parts[-1]
+                if last.isdigit():
+                    target[int(last)] = value
+                else:
+                    target[last] = value
+                    
+            # Resolve with new params
+            new_solution = solver(new_params)
+            
+            # Calculate new sensitivity
+            paths = default_sensitivity_paths(problem.module_type, new_params)
+            new_sensitivity = parametric_sensitivity(new_params, solver, paths) if paths else None
+            
+            # Save to DB
+            problem.set_params(new_params)
+            problem.set_solution(new_solution)
+            if new_sensitivity is not None:
+                problem.set_sensitivity(new_sensitivity)
+            
+            # Clear analysis because it's stale
+            problem.set_analysis("")
+            
+            session.add(problem)
+            session.commit()
+            
+            return {"status": "success", "new_solution": new_solution}
+        except Exception as exc:
+            return {
+                "error": f"Error aplicando overrides: {str(exc)}. Verifica el path. Si querías modificar una lista (ej. arcs o constraints), considera enviar la lista completa en vez de usar notación de puntos si es complejo."
+            }
 
     if tool_name == "run_sensitivity_analysis":
         paths = default_sensitivity_paths(problem.module_type, params)
@@ -146,77 +142,118 @@ def _execute_tool(tool_name: str, tool_input: dict, session: Any, problem: Any) 
     return {"error": f"Tool desconocida: {tool_name}"}
 
 
-def _history_to_gemini_contents(history: list[dict[str, str]], user_message: str) -> list[dict]:
-    contents = []
-    for h in history:
-        role = "model" if h["role"] == "assistant" else "user"
-        contents.append({"role": role, "parts": [{"text": h["content"]}]})
-    contents.append({"role": "user", "parts": [{"text": user_message}]})
-    return contents
+def _history_to_openai_messages(history: list[dict[str, str]], user_message: str, system: str) -> list[dict]:
+    messages = [{"role": "system", "content": system}]
+    # OPTIMIZACIÓN DE TOKENS: Solo tomar los últimos 6 mensajes del historial (3 idas y vueltas)
+    for h in history[-6:]:
+        messages.append({"role": h["role"], "content": h["content"]})
+    messages.append({"role": "user", "content": user_message})
+    return messages
 
 
 def chat_turn(
     session: Any,
     problem: Any,
-    history: list[dict[str, str]],  # [{"role": "user"/"assistant", "content": "..."}]
+    history: list[dict[str, str]],
     user_message: str,
 ) -> dict[str, Any]:
-    """
-    Ejecuta un turno completo de chat, incluyendo el loop de function
-    calling (Gemini puede llamar recalculate_model /
-    run_sensitivity_analysis una o varias veces antes de dar la
-    respuesta final).
+    
+    sol_dict = dict(problem.get_solution() or {})
+    sol_dict.pop("procedure", None)
 
-    Devuelve: {"reply": str, "tool_calls": [...]}  (tool_calls es útil
-    para que el frontend muestre "la IA recalculó esto" con evidencia).
-    """
     system = SYSTEM_TEMPLATE.format(
         module_label=MODULE_LABELS.get(problem.module_type, problem.module_type),
         statement=problem.statement,
         params=problem.get_params(),
-        solution=problem.get_solution() or {},
+        solution=sol_dict,
         analysis=problem.get_analysis() or "(aún no se ha generado un análisis previo)",
     )
 
-    contents = _history_to_gemini_contents(history, user_message)
+    rag_context = retrieve_context(user_message, top_k=2)
+    if rag_context:
+        system += f"\n\nCONTEXTO TEÓRICO (Extraído estrictamente de la bibliografía de clase):\n{rag_context}\n\nREGLA CRÍTICA: Basa tus explicaciones teóricas y conceptos en este contexto. Usa la misma terminología."
+
+    messages = _history_to_openai_messages(history, user_message, system)
     tool_calls_log = []
 
     for _ in range(5):  # máximo 5 idas y vueltas de function calling por turno, por seguridad
         response = generate_content(
-            system_instruction=system,
-            contents=contents,
-            tools=_GEMINI_TUTOR_TOOLS,
-            max_output_tokens=2500,
+            messages=messages,
+            tools=TUTOR_TOOLS,
+            max_tokens=2500,
         )
 
-        candidates = response.get("candidates") or []
-        if not candidates:
+        choices = response.get("choices") or []
+        if not choices:
             return {"reply": "No pude generar una respuesta. Intenta de nuevo.", "tool_calls": tool_calls_log}
 
-        parts = candidates[0].get("content", {}).get("parts", [])
-        function_calls = [p["functionCall"] for p in parts if "functionCall" in p]
+        message = choices[0].get("message", {})
+        tool_calls = message.get("tool_calls", [])
+        text = message.get("content", "") or ""
 
-        if not function_calls:
-            text = "".join(p.get("text", "") for p in parts)
+        if not tool_calls:
+            if not text.strip():
+                if tool_calls_log:
+                    text = "He aplicado los cambios que pediste en el modelo. Revisa la pantalla para ver la nueva solución. ¿Qué te llama la atención de este nuevo resultado?"
+                else:
+                    text = "Lo siento, no pude generar una respuesta. Los servidores de IA pueden estar saturados o la solicitud fue bloqueada. Intenta de nuevo."
             return {"reply": text, "tool_calls": tool_calls_log}
 
-        # Gemini quiere usar una o más tools: las ejecutamos con Python real
-        contents.append({"role": "model", "parts": parts})
+        # La IA quiere usar una o más tools: las ejecutamos con Python real
+        messages.append(message)  # El mensaje del asistente que incluye los tool_calls
 
-        response_parts = []
-        for call in function_calls:
-            tool_name = call.get("name", "")
-            tool_schema = _TUTOR_TOOL_LOOKUP.get(tool_name, {}).get("input_schema")
-            raw_args = call.get("args", {}) or {}
-            tool_input = normalize_gemini_args(tool_schema, raw_args) if tool_schema else raw_args
-            result = _execute_tool(tool_name, tool_input, session, problem)
-            tool_calls_log.append({"tool": tool_name, "input": tool_input, "result": result})
-            response_parts.append({
-                "functionResponse": {
-                    "name": tool_name,
-                    "response": {"result": json.dumps(result, ensure_ascii=False, default=str)},
-                }
+        for call in tool_calls:
+            function_call = call.get("function", {})
+            tool_name = function_call.get("name", "")
+            
+            try:
+                raw_args = json.loads(function_call.get("arguments", "{}"))
+            except json.JSONDecodeError:
+                raw_args = {}
+                
+            result = _execute_tool(tool_name, raw_args, session, problem)
+            tool_calls_log.append({"tool": tool_name, "input": raw_args, "result": result})
+            
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "content": json.dumps(result, ensure_ascii=False, default=str)
             })
-        contents.append({"role": "function", "parts": response_parts})
 
     return {"reply": "No pude completar el análisis en este turno, intenta de nuevo.", "tool_calls": tool_calls_log}
+
+
+def chat_turn_general(
+    history: list[dict[str, str]],
+    user_message: str,
+) -> dict[str, Any]:
+    system = """Eres el Tutor Socrático de OR Tutor, un profesor universitario MUY amable y didáctico en Investigación Operativa.
+Tu trabajo es responder a dudas teóricas de forma amigable y orientar al estudiante.
+
+REGLAS ABSOLUTAS E INQUEBRANTABLES:
+1. NUNCA respondas con otra pregunta si el usuario hace una pregunta teórica (ej. "¿qué es X?"). Da la respuesta directa.
+2. OBLIGATORIO CITAR LA FUENTE: En el CONTEXTO TEÓRICO verás fragmentos con la etiqueta [Fuente: nombre_del_archivo.pdf - Página X]. Tu respuesta SIEMPRE debe comenzar literalmente diciendo: "De acuerdo con el documento nombre_del_archivo.pdf en la página X..." (reemplaza con los datos reales, NO imprimas los corchetes).
+3. Habla con un tono amistoso, como si estuvieras charlando con un alumno en horario de tutorías. Sé motivador y fácil de entender.
+4. Si el estudiante ESTÁ FORMULANDO UN EJERCICIO MATEMÁTICO (te pasa números y restricciones), ahí sí usa el método socrático para guiarlo paso a paso.
+5. Mantén tus respuestas enfocadas estrictamente en Investigación Operativa. Responde en español."""
+
+    rag_context = retrieve_context(user_message)
+    if rag_context:
+        system += f"\n\nCONTEXTO TEÓRICO (Extraído estrictamente de la bibliografía de clase y PDFs):\n{rag_context}\n\nREGLA CRÍTICA: La respuesta a la pregunta del usuario está en el contexto anterior. Cita explícitamente al principio de tu mensaje que estás sacando la información de aquí."
+
+    messages = _history_to_openai_messages(history, user_message, system)
+
+    response = generate_content(
+        messages=messages,
+        max_tokens=2500,
+        temperature=0.7,
+    )
+
+    choices = response.get("choices") or []
+    if not choices:
+        return {"reply": "No pude generar una respuesta. Intenta de nuevo."}
+
+    message = choices[0].get("message", {})
+    text = message.get("content", "") or ""
+    
+    return {"reply": text}

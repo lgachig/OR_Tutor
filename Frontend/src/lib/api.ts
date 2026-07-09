@@ -394,6 +394,13 @@ export function getChatHistory(conversationId: number) {
   return requestJson<ChatHistoryItem[]>(`/api/chat/${conversationId}/history`);
 }
 
+export function sendGeneralChatMessage(message: string, history: { role: string; content: string }[]) {
+  return requestJson<ChatResponse>("/api/chat/general", {
+    method: "POST",
+    body: JSON.stringify({ message, history }),
+  });
+}
+
 export function getHistory() {
   return requestJson<ProblemRecord[]>("/api/history");
 }

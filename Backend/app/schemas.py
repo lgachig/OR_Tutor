@@ -29,6 +29,12 @@ class ChatRequest(BaseModel):
     message: str
 
 
+class GeneralChatRequest(BaseModel):
+    message: str
+    history: list[dict[str, str]] = []
+
+
+
 class ChatResponse(BaseModel):
     reply: str
     tool_calls: list[dict[str, Any]] = []

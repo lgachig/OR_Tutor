@@ -1,0 +1,1 @@
+El método Simplex es uno de los pilares fundamentales en Investigación Operativa. Se utiliza para encontrar soluciones óptimas a problemas de programación lineal, iterando a través de los vértices de un poliedro definido por las restricciones del modelo. Fue desarrollado por George Dantzig y es altamente eficiente para problemas de cualquier escala.
