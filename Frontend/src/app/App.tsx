@@ -5,7 +5,7 @@ import {
   CheckCircle, AlertCircle, Clock, BarChart2, Users, Zap, BookMarked,
   Download, Search, Filter, Eye, Edit3, Trash2, X, Menu, Bell, User,
   ArrowRight, Play, RefreshCw, Save, ChevronDown, Info, Target,
-  Activity, Database, Globe, Lock, Star, Award, PieChart
+  Activity, Database, Globe, Lock, Star, Award, PieChart, Loader2
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Skeleton } from "./components/ui/skeleton";
@@ -574,68 +574,60 @@ function SensitivityCard({
           <Skeleton className="h-20 w-full" />
         </div>
       ) : sensitivityRows.length > 0 ? (
-        <>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200">
-                  {['Parámetro', 'Valor original', 'Elasticidad aprox.', 'Puntos'].map((header) => (
-                    <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600 whitespace-nowrap">{header}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {sensitivityRows.map((parameter) => (
-                  <tr key={parameter.path} className="hover:bg-slate-50 align-top">
-                    <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
-                      {parameter.path}
-                      {parameter.critical && (
-                        <div className="mt-1"><Badge color="red">crítico: cambia base/factibilidad</Badge></div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-slate-700">{formatNumber(parameter.original_value, 4)}</td>
-                    <td className="px-3 py-2 font-mono text-slate-700">{parameter.elasticity_approx ?? "—"}</td>
-                    <td className="px-3 py-2 text-slate-700">
-                      <div className="space-y-1.5">
-                        {parameter.points.map((point) => {
-                          const cmp = point.comparison;
-                          const enter = cmp?.entering_variables ?? [];
-                          const leave = cmp?.leaving_variables ?? [];
-                          return (
-                            <div key={point.delta_pct} className="rounded bg-slate-50 px-2 py-1.5 border border-slate-100">
-                              <div className="font-mono text-[11px] text-slate-700">
-                                {point.delta_pct}% → {formatNumber(point.new_param_value, 4)} | Z = {point.new_objective_value ?? "—"}
-                                {point.objective_change_pct != null && (
-                                  <span className="text-slate-400"> ({point.objective_change_pct > 0 ? "+" : ""}{point.objective_change_pct}%)</span>
-                                )}
-                              </div>
-                              {(enter.length > 0 || leave.length > 0) && (
-                                <div className="text-[11px] mt-0.5 space-x-2">
-                                  {enter.length > 0 && <span className="text-emerald-700">entra: {enter.join(", ")}</span>}
-                                  {leave.length > 0 && <span className="text-red-700">sale: {leave.join(", ")}</span>}
-                                </div>
-                              )}
-                              {cmp?.feasibility_changed && (
-                                <div className="text-[11px] mt-0.5 text-amber-700">
-                                  cambia factibilidad: {cmp.was_feasible ? "factible" : "infactible"} → {cmp.is_feasible_now ? "factible" : "infactible"}
-                                </div>
-                              )}
-                              {cmp?.constraints_binding_changes && cmp.constraints_binding_changes.length > 0 && (
-                                <div className="text-[11px] mt-0.5 text-slate-500">
-                                  restricciones que cambian de estado: {cmp.constraints_binding_changes.map((c) => c.constraint).join(", ")}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
+        <div className="mt-4 space-y-4">
+          {sensitivityRows.map((parameter) => (
+            <div key={parameter.path} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-center gap-2 mb-2">
+                <h4 className="font-semibold text-slate-800 text-sm">Parámetro:</h4>
+                <span className="font-mono text-sm text-blue-700 bg-blue-50 px-2 py-0.5 rounded">{parameter.path}</span>
+                {parameter.critical && <Badge color="red">Crítico</Badge>}
+              </div>
+              <p className="text-sm text-slate-600 mb-4">
+                El valor original de este parámetro es <strong>{formatNumber(parameter.original_value, 4)}</strong>. 
+                {parameter.elasticity_approx != null && (
+                  <span> Su elasticidad aproximada es <strong>{parameter.elasticity_approx}</strong>.</span>
+                )}
+              </p>
+              
+              <div className="space-y-2">
+                {parameter.points.map((point) => {
+                  const cmp = point.comparison;
+                  const enter = cmp?.entering_variables ?? [];
+                  const leave = cmp?.leaving_variables ?? [];
+                  return (
+                    <div key={point.delta_pct} className="text-sm text-slate-700 bg-slate-50 p-3 rounded-lg border border-slate-100">
+                      <div>
+                        <strong>Cambio al {point.delta_pct > 0 ? "+" : ""}{point.delta_pct}%: </strong>
+                        Si el valor cambia a <strong>{formatNumber(point.new_param_value, 4)}</strong>, 
+                        el nuevo valor óptimo (Z) sería <strong>{point.new_objective_value ?? "—"}</strong>
+                        {point.objective_change_pct != null && (
+                          <span className="text-slate-500"> (variación del {point.objective_change_pct > 0 ? "+" : ""}{point.objective_change_pct}%)</span>
+                        )}.
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
+                      
+                      {(enter.length > 0 || leave.length > 0) && (
+                        <div className="mt-2 flex gap-3 text-xs">
+                          {enter.length > 0 && <span className="text-emerald-700 font-medium">Entra a la base: {enter.join(", ")}</span>}
+                          {leave.length > 0 && <span className="text-red-700 font-medium">Sale de la base: {leave.join(", ")}</span>}
+                        </div>
+                      )}
+                      {cmp?.feasibility_changed && (
+                        <div className="mt-1 text-xs text-amber-700 font-medium">
+                          ¡Cambia la factibilidad! Pasa de ser {cmp.was_feasible ? "factible" : "infactible"} a {cmp.is_feasible_now ? "factible" : "infactible"}.
+                        </div>
+                      )}
+                      {cmp?.constraints_binding_changes && cmp.constraints_binding_changes.length > 0 && (
+                        <div className="mt-1 text-xs text-slate-500">
+                          Restricciones que cambian de estado (binding): {cmp.constraints_binding_changes.map((c) => c.constraint).join(", ")}.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
       ) : (
         <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
           {problemId ? "Pulsa el botón para calcular la sensibilidad real del problema activo." : emptyLabel}
@@ -2632,13 +2624,28 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
                 </Alert>
               </div>
             )}
+            
+            {loading && (
+              <div className="mt-4 p-4 border border-blue-200 bg-blue-50 rounded-xl flex items-center gap-4 animate-pulse">
+                <Loader2 className="animate-spin text-blue-600 flex-shrink-0" size={28} />
+                <div>
+                  <h3 className="text-sm font-bold text-blue-900 mb-0.5">Resolviendo problema...</h3>
+                  <p className="text-xs text-blue-800 opacity-80">Espera un momento. La IA está analizando el enunciado, extrayendo parámetros y resolviendo el modelo matemático.</p>
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end mt-4">
               <button
                 onClick={() => void analyze()}
                 disabled={text.length < 20 || loading}
                 className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-medium rounded-lg transition-colors cursor-pointer flex items-center gap-2"
               >
-                {loading ? "Analizando..." : "Analizar con IA"} <ArrowRight size={14} />
+                {loading ? (
+                  <><Loader2 className="animate-spin" size={16} /> Analizando...</>
+                ) : (
+                  <>Analizar con IA <ArrowRight size={16} /></>
+                )}
               </button>
             </div>
           </Card>
