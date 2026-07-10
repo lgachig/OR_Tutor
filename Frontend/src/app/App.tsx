@@ -1776,6 +1776,7 @@ function ILPModule() {
 function DinamicaModule() {
   const { problem } = useCurrentProblem("dinamica");
   const [stages, setStages] = useState(4);
+  const [selectedTraceStage, setSelectedTraceStage] = useState<number>(1);
 
   const model = problem?.params as {
     num_stages?: number;
@@ -1787,12 +1788,6 @@ function DinamicaModule() {
 
   const numStages = model?.num_stages ?? stages;
   const resourceUnits = model?.resource_units ?? 5;
-  const returnTable = model?.return_table?.length ? model.return_table : [
-    [0, 1, 2, 2, 2, 2],
-    [0, 2, 3, 4, 4, 4],
-    [0, 2, 4, 5, 6, 6],
-    [0, 1, 3, 5, 6, 7],
-  ];
 
   const dpTable = solution?.dp_table ?? [
     [0, 0, 1, 2, 3, 4, 5],
@@ -1802,7 +1797,13 @@ function DinamicaModule() {
     [0, 0, 1, 4, 6, 8, 9],
   ];
 
-  const decisionTable = solution?.decision_table ?? [];
+  const decisionTable = solution?.decision_table ?? [
+    [0, 0, 1, 2, 3, 4, 5],
+    [0, 0, 2, 3, 4, 4, 4],
+    [0, 0, 2, 3, 4, 5, 5],
+    [0, 0, 1, 3, 4, 5, 5],
+  ];
+
   const optimalPolicy = solution?.optimal_policy ?? [
     { stage: 1, units_assigned: 1, remaining_before: 5 },
     { stage: 2, units_assigned: 2, remaining_before: 4 },
@@ -1810,13 +1811,16 @@ function DinamicaModule() {
     { stage: 4, units_assigned: 4, remaining_before: 0 },
   ];
 
+  const trace = solution?.procedure || solution?.procedures;
+  const stateHeaders = Array.from({ length: resourceUnits + 1 }, (_, i) => i);
+
   return (
     <div className="flex-1 flex overflow-hidden">
       <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
         {!problem && (
           <Alert>
             <AlertTitle>Ejemplo</AlertTitle>
-            <AlertDescription>Resuelve un problema de programación dinámica para ver la tabla f* y la política óptima reales.</AlertDescription>
+            <AlertDescription>Resuelve un problema de programación dinámica para ver la tabla f*, el procedimiento paso a paso y la política óptima reales.</AlertDescription>
           </Alert>
         )}
 
@@ -1836,7 +1840,7 @@ function DinamicaModule() {
             </div>
             <div>
               <label className="text-xs text-slate-500 mb-2 block">Función objetivo</label>
-              <input value={model?.sense ?? "max"} readOnly className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white" />
+              <input value={model?.sense ?? "max"} readOnly className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white uppercase font-mono font-bold text-blue-700" />
             </div>
           </div>
         </Card>
@@ -1844,56 +1848,196 @@ function DinamicaModule() {
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-3">Función de recursión</h3>
           <FormulaBlock>
-            {`Etapa t, Estado s:\n\nf*ₜ(sₜ) = MAX { rₜ(sₜ, dₜ) + f*ₜ₊₁(sₜ₊₁) }\n            dₜ\n\nCondición de frontera:\n  f*ₙ₊₁(sₙ₊₁) = 0  para todo estado terminal\n\nTransición de estado:\n  sₜ₊₁ = T(sₜ, dₜ)`}
+            {`Etapa t, Estado s:\n\nf*ₜ(sₜ) = MAX { rₜ(sₜ, dₜ) + f*ₜ₊₁(sₜ₊₁) }\n            dₜ\n\nCondición de frontera:\n  f*ₙ₊₁(sₙ₊₁) = 0  para todo estado terminal\n\nTransición de estado:\n  sₜ₊₁ = sₜ - dₜ`}
           </FormulaBlock>
         </Card>
 
         <Card className="p-5">
-          <h3 className="text-sm font-semibold text-slate-800 mb-4">Tabla de programación dinámica (f*)</h3>
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-slate-800">Tabla combinada de recursión y decisión (f* y d*)</h3>
+            <Badge color="blue">Inducción hacia atrás</Badge>
+          </div>
           <div className="overflow-x-auto">
-            <table className="text-xs border-collapse">
+            <table className="text-xs border-collapse w-full">
               <thead>
                 <tr>
-                  {dpTable[0].map((header, index) => (
-                    <th key={index} className={`px-4 py-2 border border-slate-200 font-semibold ${index === 0 ? "bg-slate-100 text-slate-600" : "bg-blue-50 text-blue-700"}`}>
-                      {index === 0 ? "Etapa/Estado" : `s=${header}`}
+                  <th className="px-4 py-2.5 border border-slate-200 font-semibold bg-slate-100 text-slate-600 text-left">
+                    Etapa / Estado
+                  </th>
+                  {stateHeaders.map((s) => (
+                    <th key={s} className="px-4 py-2.5 border border-slate-200 font-semibold bg-blue-50 text-blue-700 text-center">
+                      s = {s}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {dpTable.slice(1).map((row, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {row.map((cell, cellIndex) => (
-                      <td key={cellIndex} className={`px-4 py-2 border border-slate-200 font-mono text-center font-medium ${cellIndex === 0 ? "bg-slate-100 font-semibold text-slate-700" : "text-slate-700"}`}>
-                        {cell}
+                {Array.from({ length: numStages }, (_, stageIdx) => {
+                  const stageNum = stageIdx + 1;
+                  const fRow = dpTable[stageIdx] || [];
+                  const dRow = decisionTable[stageIdx] || [];
+                  return (
+                    <tr key={stageIdx} className="hover:bg-slate-50 transition-colors">
+                      <td className="px-4 py-3 border border-slate-200 bg-slate-100 font-semibold text-slate-700 font-mono">
+                        Etapa {stageNum}
                       </td>
-                    ))}
-                  </tr>
-                ))}
+                      {stateHeaders.map((s) => {
+                        const fVal = fRow[s] !== undefined ? fRow[s] : 0;
+                        const dVal = dRow[s] !== undefined ? dRow[s] : 0;
+                        const isOptimalStep = optimalPolicy.some((step) => step.stage === stageNum && step.remaining_before === s);
+                        return (
+                          <td
+                            key={s}
+                            className={`px-3 py-2.5 border border-slate-200 font-mono text-center transition-colors ${
+                              isOptimalStep ? "bg-emerald-100/70 border-emerald-400 font-bold" : "text-slate-700"
+                            }`}
+                          >
+                            <div className="text-sm font-semibold text-slate-900">f* = {formatScalar(fVal)}</div>
+                            <div
+                              className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                isOptimalStep ? "bg-emerald-600 text-white shadow-2xs font-bold" : "bg-blue-100 text-blue-800"
+                              }`}
+                            >
+                              d* = {dVal}
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          <div className="mt-2 text-xs text-slate-500 flex items-center gap-2">
-            <span className="w-3 h-3 rounded bg-emerald-100 border border-emerald-300 inline-block" />
-            Celdas de la política óptima (camino óptimo retroactivo)
+          <div className="mt-3 text-xs text-slate-500 flex items-center gap-2">
+            <span className="w-3 h-3 rounded bg-emerald-100 border border-emerald-400 inline-block flex-shrink-0" />
+            <span>Celdas resaltadas en verde: Trayectoria de la política óptima desde el estado inicial s = {resourceUnits}.</span>
           </div>
         </Card>
 
+        {trace && trace.stages_trace && (
+          <Card className="p-5 border-blue-100/80 shadow-xs">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-xs flex-shrink-0">
+                  DP
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-800">Traza paso a paso: Inducción hacia atrás</h3>
+                  <p className="text-xs text-slate-500">Desglose exhaustivo de las evaluaciones para cada estado y candidato d.</p>
+                </div>
+              </div>
+              <Badge color="blue">Cálculos completos</Badge>
+            </div>
+
+            <div className="flex gap-2 mb-4 overflow-x-auto pb-1">
+              {trace.stages_trace.map((stg) => (
+                <button
+                  key={stg.stage}
+                  onClick={() => setSelectedTraceStage(stg.stage)}
+                  className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer font-medium ${
+                    selectedTraceStage === stg.stage
+                      ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  {stg.stage_label}
+                </button>
+              ))}
+            </div>
+
+            {(() => {
+              const currentStgTrace = trace.stages_trace.find((s) => s.stage === selectedTraceStage) || trace.stages_trace[0];
+              if (!currentStgTrace) return null;
+              return (
+                <div className="space-y-3">
+                  <div className="text-xs font-semibold text-slate-700 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                    {currentStgTrace.description}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-96 overflow-y-auto pr-1">
+                    {currentStgTrace.states.map((stEval) => (
+                      <div key={stEval.state} className="p-3.5 bg-white rounded-lg border border-slate-200 shadow-2xs space-y-2">
+                        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                          <span className="font-bold text-sm text-slate-800 font-mono">Estado s = {stEval.state}</span>
+                          <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded text-xs font-mono font-bold">
+                            f* = {formatScalar(stEval.optimal_return)} [d* = {stEval.optimal_decision}]
+                          </span>
+                        </div>
+                        <div className="text-xs font-mono text-slate-600 bg-slate-50 p-1.5 rounded border border-slate-200">
+                          {stEval.formula_summary}
+                        </div>
+                        <div className="space-y-1 mt-2">
+                          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Candidatos evaluados:</div>
+                          <div className="space-y-1">
+                            {stEval.evaluations.map((ev) => (
+                              <div
+                                key={ev.units_candidate}
+                                className={`flex items-center justify-between px-2 py-1 rounded text-xs font-mono ${
+                                  ev.is_optimal
+                                    ? "bg-emerald-50 text-emerald-900 border border-emerald-200 font-semibold"
+                                    : "bg-slate-50/70 text-slate-600"
+                                }`}
+                              >
+                                <span>d={ev.units_candidate} &rarr; r({ev.units_candidate})={formatScalar(ev.immediate_return)} + f*({ev.future_state})={formatScalar(ev.future_return)}</span>
+                                <span className={ev.is_optimal ? "text-emerald-700 font-bold" : "text-slate-700"}>
+                                  = {formatScalar(ev.total_return)} {ev.is_optimal && "★"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {trace.forward_trace && trace.forward_trace.steps && (
+              <div className="mt-6 pt-5 border-t border-slate-200">
+                <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-3 flex items-center gap-1.5">
+                  <CheckCircle size={14} className="text-emerald-600" /> Trazado hacia adelante (Reconstrucción de la política óptima)
+                </h4>
+                <div className="grid grid-cols-1 gap-2">
+                  {trace.forward_trace.steps.map((fStep) => (
+                    <div key={fStep.stage} className="p-3 bg-emerald-50/50 rounded-lg border border-emerald-200/80 flex flex-col md:flex-row md:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold text-xs flex-shrink-0">
+                          {fStep.stage}
+                        </span>
+                        <div>
+                          <div className="text-xs font-bold text-slate-800 font-mono">
+                            {fStep.stage_label}: Estado inicial s={fStep.state_before} &rarr; Decisión d*={fStep.decision_units} &rarr; Estado restante s={fStep.state_after}
+                          </div>
+                          <div className="text-[11px] text-slate-600 mt-0.5">{fStep.explanation}</div>
+                        </div>
+                      </div>
+                      <div className="text-right flex-shrink-0 font-mono text-xs font-bold text-emerald-700 bg-white px-2.5 py-1 rounded border border-emerald-200 shadow-2xs">
+                        Retorno etapa: {formatScalar(fStep.immediate_return)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
+        )}
+
         <Card className="p-5">
-          <h3 className="text-sm font-semibold text-slate-800 mb-3">Política óptima</h3>
+          <h3 className="text-sm font-semibold text-slate-800 mb-3">Política óptima de asignación</h3>
           <div className="flex flex-wrap gap-3 mb-3">
             {optimalPolicy.map((step, index) => (
               <div key={`${step.stage}-${index}`} className="flex items-center gap-2">
-                <div className="px-3 py-2 bg-emerald-100 border border-emerald-300 rounded-lg text-xs font-mono font-semibold text-emerald-800">
-                  E{step.stage}: d*={step.units_assigned}
+                <div className="px-3 py-2 bg-emerald-100 border border-emerald-300 rounded-lg text-xs font-mono font-semibold text-emerald-800 shadow-2xs">
+                  E{step.stage} (s={step.remaining_before}): d* = {step.units_assigned}
                 </div>
                 {index < optimalPolicy.length - 1 && <ArrowRight size={14} className="text-slate-400" />}
               </div>
             ))}
           </div>
-          <div className="px-3 py-2 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
-            Valor óptimo total: <strong className="font-mono">{formatScalar(solution?.objective_value ?? 9)}</strong> — política calculada por el solver real.
+          <div className="px-3.5 py-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800 flex items-center justify-between">
+            <span>Valor óptimo acumulado (f*₁({resourceUnits})):</span>
+            <strong className="font-mono text-sm font-bold">{formatScalar(solution?.objective_value ?? 9)}</strong>
           </div>
         </Card>
 

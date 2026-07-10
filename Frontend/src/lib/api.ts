@@ -147,6 +147,55 @@ export interface DynamicPolicyStep {
   remaining_before: number;
 }
 
+export interface DynamicCandidateEval {
+  units_candidate: number;
+  immediate_return: number | null;
+  future_state: number;
+  future_return: number;
+  total_return: number | null;
+  is_optimal: boolean;
+}
+
+export interface DynamicStateEval {
+  state: number;
+  optimal_return: number;
+  optimal_decision: number;
+  evaluations: DynamicCandidateEval[];
+  formula_summary: string;
+}
+
+export interface DynamicStageTrace {
+  stage: number;
+  stage_label: string;
+  description: string;
+  states: DynamicStateEval[];
+}
+
+export interface DynamicForwardStep {
+  stage: number;
+  stage_label: string;
+  state_before: number;
+  decision_units: number;
+  immediate_return: number;
+  state_after: number;
+  explanation: string;
+}
+
+export interface DynamicTrace {
+  method: string;
+  name: string;
+  description: string;
+  objective_sense: string;
+  num_stages: number;
+  resource_units: number;
+  stages_trace: DynamicStageTrace[];
+  forward_trace: {
+    initial_units: number;
+    steps: DynamicForwardStep[];
+    total_objective_value: number;
+  };
+}
+
 export interface DynamicSolution {
   status: string;
   objective_sense: string;
@@ -156,6 +205,9 @@ export interface DynamicSolution {
   optimal_policy: DynamicPolicyStep[];
   num_stages: number;
   resource_units: number;
+  variables?: { name: string; value: number; label?: string }[];
+  procedure?: DynamicTrace;
+  procedures?: DynamicTrace;
   message?: string;
 }
 
