@@ -1902,11 +1902,35 @@ function DinamicaModule() {
     }
   };
 
+  const renderMathSubscripts = (text: string) => {
+    if (!text) return null;
+    const mapSub: Record<string, string> = {
+      "₁": "1", "₂": "2", "₃": "3", "₄": "4", "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9", "₀": "0",
+      "ₜ": "t", "₊": "+", "ₙ": "N"
+    };
+    let clean = text;
+    Object.entries(mapSub).forEach(([uni, normal]) => {
+      clean = clean.split(uni).join(`_${normal}`);
+    });
+    const parts = clean.split(/_([0-9a-zA-Z+]+|\{[0-9a-zA-Z+]+\})/g);
+    return (
+      <span>
+        {parts.map((part, index) => {
+          if (index % 2 === 1) {
+            const val = part.replace(/[{}]/g, "");
+            return <sub key={index} className="text-[11px] font-bold text-blue-600 dark:text-blue-400 opacity-95 ml-[1px] mr-[1px]">{val}</sub>;
+          }
+          return <span key={index}>{part}</span>;
+        })}
+      </span>
+    );
+  };
+
   const trace = solution?.procedure || solution?.procedures || defaultTrace;
   const stateHeaders = Array.from({ length: resourceUnits + 1 }, (_, i) => i);
 
   return (
-    <div className="space-y-6">
+    <div className="flex-1 flex overflow-hidden">
       <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
         {!problem && (
           <Alert>
@@ -1917,15 +1941,20 @@ function DinamicaModule() {
 
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Estructura del problema</h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-3 gap-4">
             <div>
-              <label className="text-xs text-slate-500 mb-2 block font-medium">Número de etapas (N)</label>
+              <label className="text-xs text-slate-500 mb-2 block">Número de etapas (N)</label>
               <div className="flex items-center gap-3">
                 <input type="range" min={2} max={10} value={stages} onChange={(e) => setStages(Number(e.target.value))} className="flex-1 accent-blue-600" />
                 <span className="text-sm font-bold text-blue-700 w-6 text-center">{numStages}</span>
               </div>
             </div>
             <div>
+              <label className="text-xs text-slate-500 mb-2 block">Unidades de recurso</label>
+              <input value={resourceUnits} readOnly className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white" />
+            </div>
+            <div>
+              <label className="text-xs text-slate-500 mb-2 block">Función objetivo</label>
               <input value={model?.sense ?? "max"} readOnly className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white uppercase font-mono font-bold text-blue-700" />
             </div>
           </div>
