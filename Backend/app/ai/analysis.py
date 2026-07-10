@@ -57,6 +57,9 @@ PARÁMETROS DEL MODELO:
 SOLUCIÓN ÓPTIMA:
 {solution}
 
+TRAZA DEL PROCEDIMIENTO MATEMÁTICO (cálculos reales paso a paso):
+{procedure_used}
+
 ANÁLISIS DE SENSIBILIDAD (calculado por Python):
 {sensitivity}
 
