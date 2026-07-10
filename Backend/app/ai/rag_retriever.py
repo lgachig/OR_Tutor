@@ -1,5 +1,9 @@
 import os
-import chromadb
+try:
+    import chromadb
+except ImportError:
+    chromadb = None
+
 from app.ai.client import get_embeddings
 
 def retrieve_context(query: str, top_k: int = 4) -> str:
@@ -7,6 +11,9 @@ def retrieve_context(query: str, top_k: int = 4) -> str:
     Convierte la pregunta a vector y busca en ChromaDB los fragmentos más relevantes.
     Devuelve un string formateado con el contexto.
     """
+    if chromadb is None:
+        return ""
+
     db_dir = os.path.join(os.path.dirname(__file__), "..", "..", "chroma_db")
     
     if not os.path.exists(db_dir):

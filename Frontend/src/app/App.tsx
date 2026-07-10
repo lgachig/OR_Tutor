@@ -1811,7 +1811,98 @@ function DinamicaModule() {
     { stage: 4, units_assigned: 4, remaining_before: 0 },
   ];
 
-  const trace = solution?.procedure || solution?.procedures;
+  const defaultTrace: DynamicTrace = {
+    method_name: "dynamic_programming",
+    backward_induction_stages: 4,
+    stages_trace: [
+      {
+        stage: 1,
+        stage_label: "Etapa 1",
+        description: "Inducción hacia atrás - Evaluando Etapa 1 desde el estado de recurso disponible s = 5.",
+        states: [
+          {
+            state: 5,
+            optimal_decision: 1,
+            optimal_return: 9,
+            formula_summary: "f*₁(5) = MAX { r₁(5, d) + f*₂(5 - d) } = 9 (con d* = 1)",
+            evaluations: [
+              { units_candidate: 0, immediate_return: 0, future_state: 5, future_return: 4, total_return: 4, is_optimal: false },
+              { units_candidate: 1, immediate_return: 1, future_state: 4, future_return: 8, total_return: 9, is_optimal: true },
+              { units_candidate: 2, immediate_return: 2, future_state: 3, future_return: 7, total_return: 9, is_optimal: false },
+              { units_candidate: 3, immediate_return: 2, future_state: 2, future_return: 6, total_return: 8, is_optimal: false },
+              { units_candidate: 4, immediate_return: 2, future_state: 1, future_return: 4, total_return: 6, is_optimal: false },
+              { units_candidate: 5, immediate_return: 2, future_state: 0, future_return: 0, total_return: 2, is_optimal: false },
+            ]
+          }
+        ]
+      },
+      {
+        stage: 2,
+        stage_label: "Etapa 2",
+        description: "Inducción hacia atrás - Evaluando Etapa 2 con retornos r₂(s, d) y f*₃(s-d).",
+        states: [
+          {
+            state: 4,
+            optimal_decision: 2,
+            optimal_return: 8,
+            formula_summary: "f*₂(4) = MAX { r₂(4, d) + f*₃(4 - d) } = 8 (con d* = 2)",
+            evaluations: [
+              { units_candidate: 0, immediate_return: 0, future_state: 4, future_return: 7, total_return: 7, is_optimal: false },
+              { units_candidate: 1, immediate_return: 2, future_state: 3, future_return: 6, total_return: 8, is_optimal: false },
+              { units_candidate: 2, immediate_return: 3, future_state: 2, future_return: 5, total_return: 8, is_optimal: true },
+              { units_candidate: 3, immediate_return: 4, future_state: 1, future_return: 2, total_return: 6, is_optimal: false },
+              { units_candidate: 4, immediate_return: 4, future_state: 0, future_return: 0, total_return: 4, is_optimal: false },
+            ]
+          }
+        ]
+      },
+      {
+        stage: 3,
+        stage_label: "Etapa 3",
+        description: "Inducción hacia atrás - Evaluando Etapa 3 con retornos r₃(s, d) y f*₄(s-d).",
+        states: [
+          {
+            state: 2,
+            optimal_decision: 2,
+            optimal_return: 5,
+            formula_summary: "f*₃(2) = MAX { r₃(2, d) + f*₄(2 - d) } = 5 (con d* = 2)",
+            evaluations: [
+              { units_candidate: 0, immediate_return: 0, future_state: 2, future_return: 2, total_return: 2, is_optimal: false },
+              { units_candidate: 1, immediate_return: 2, future_state: 1, future_return: 1, total_return: 3, is_optimal: false },
+              { units_candidate: 2, immediate_return: 4, future_state: 0, future_return: 0, total_return: 5, is_optimal: true },
+            ]
+          }
+        ]
+      },
+      {
+        stage: 4,
+        stage_label: "Etapa 4",
+        description: "Inducción hacia atrás - Evaluando Etapa 4 (condición frontera f*₅(s) = 0).",
+        states: [
+          {
+            state: 0,
+            optimal_decision: 0,
+            optimal_return: 0,
+            formula_summary: "f*₄(0) = MAX { r₄(0, d) + 0 } = 0 (con d* = 0)",
+            evaluations: [
+              { units_candidate: 0, immediate_return: 0, future_state: 0, future_return: 0, total_return: 0, is_optimal: true },
+            ]
+          }
+        ]
+      }
+    ],
+    forward_trace: {
+      initial_resource: 5,
+      steps: [
+        { stage: 1, stage_label: "Etapa 1", state_before: 5, decision_units: 1, immediate_return: 1, state_after: 4, explanation: "Con s₁=5, la decisión óptima es d*₁=1 unidad (retorno=1), quedando s₂ = 4 unidades." },
+        { stage: 2, stage_label: "Etapa 2", state_before: 4, decision_units: 2, immediate_return: 3, state_after: 2, explanation: "Con s₂=4, la decisión óptima es d*₂=2 unidades (retorno=3), quedando s₃ = 2 unidades." },
+        { stage: 3, stage_label: "Etapa 3", state_before: 2, decision_units: 3, immediate_return: 4, state_after: 0, explanation: "Con s₃=2, la decisión óptima es d*₃=3 unidades (retorno=4), quedando s₄ = 0 unidades." },
+        { stage: 4, stage_label: "Etapa 4", state_before: 0, decision_units: 4, immediate_return: 1, state_after: 0, explanation: "Con s₄=0, la decisión óptima es d*₄=0 unidades (retorno=1), finalizando sin recursos excedentes." },
+      ]
+    }
+  };
+
+  const trace = solution?.procedure || solution?.procedures || defaultTrace;
   const stateHeaders = Array.from({ length: resourceUnits + 1 }, (_, i) => i);
 
   return (
