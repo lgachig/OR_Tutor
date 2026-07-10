@@ -112,19 +112,27 @@ def generate_analysis(
         structure=structure,
     )
 
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "Genera el análisis siguiendo la estructura indicada, sin omitir ninguna iteración ni cálculo."}
+    ]
+
     response = generate_content(
-        system_instruction=system,
-        contents=[{"role": "user", "parts": [{"text": "Genera el análisis siguiendo la estructura indicada, sin omitir ninguna iteración ni cálculo."}]}],
-        max_output_tokens=6000,
+        messages=messages,
+        max_tokens=6000,
     )
 
-    candidates = response.get("candidates") or []
-    if not candidates:
+    choices = response.get("choices") or response.get("candidates") or []
+    if not choices:
         return ""
 
-    parts = candidates[0].get("content", {}).get("parts", [])
-    text = "".join(p.get("text", "") for p in parts)
-    return text.strip()
+    first = choices[0]
+    if "message" in first:
+        return str(first["message"].get("content", "")).strip()
+    elif "content" in first:
+        parts = first.get("content", {}).get("parts", [])
+        return "".join(p.get("text", "") for p in parts).strip()
+    return ""
 
 
 def generate_academic_sensitivity(

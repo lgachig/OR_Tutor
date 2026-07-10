@@ -32,6 +32,9 @@ class MissingApiKeyError(RuntimeError):
 class LLMAPIError(RuntimeError):
     pass
 
+class GeminiAPIError(LLMAPIError):
+    pass
+
 def has_ai_configured() -> bool:
     from app.config import settings
     return bool(settings.groq_api_key)
