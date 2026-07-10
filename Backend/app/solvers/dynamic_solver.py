@@ -28,6 +28,7 @@ la tabla f*_t(s) tal como se enseña en el curso, y se traza la política
 from __future__ import annotations
 
 from typing import Any
+from app.solvers.dynamic_trace import generate_dynamic_trace
 
 
 def solve_dynamic(model: dict[str, Any]) -> dict[str, Any]:
@@ -65,6 +66,18 @@ def solve_dynamic(model: dict[str, Any]) -> dict[str, Any]:
         policy.append({"stage": t + 1, "units_assigned": u, "remaining_before": remaining})
         remaining -= u
 
+    trace = generate_dynamic_trace(model, f, decision, policy)
+
+    # Variables normalizadas para que parametric_sensitivity detecte cambios en la política d*
+    variables = [
+        {
+            "name": f"d_{step['stage']}",
+            "value": step["units_assigned"],
+            "label": f"Asignación Etapa {step['stage']} (estado s={step['remaining_before']})",
+        }
+        for step in policy
+    ]
+
     return {
         "status": "optimal",
         "objective_sense": sense,
@@ -74,4 +87,8 @@ def solve_dynamic(model: dict[str, Any]) -> dict[str, Any]:
         "optimal_policy": policy,
         "num_stages": n,
         "resource_units": m,
+        "variables": variables,
+        "procedure": trace,
+        "procedures": trace,
     }
+
