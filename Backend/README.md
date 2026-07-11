@@ -3,7 +3,7 @@
 Backend en Python (FastAPI) que implementa el flujo:
 
 ```
-Enunciado (texto) ──▶ Gemini clasifica el tipo + extrae variables (function calling forzado)
+Enunciado (texto) ──▶ Groq clasifica el tipo + extrae variables (function calling forzado)
                               │
                               ▼
               Se envían las variables al solver de Python correcto
@@ -14,33 +14,69 @@ Enunciado (texto) ──▶ Gemini clasifica el tipo + extrae variables (functio
                               │
                               ▼
          Chat socrático con historial en DB — puede RE-CALCULAR con
-         Python real cuando el estudiante pregunta "¿y si cambio X?"
+         Python real cuando el estudiante pregunta "¿y si cambio X?",
+         apoyado en contexto extra recuperado por RAG (ChromaDB)
 ```
+
+## 0. Proveedores de IA (importante)
+
+Este proyecto cambió de proveedor de IA para todo el flujo de texto (clasificación,
+extracción de variables, chat socrático, análisis pedagógico): **antes usaba Gemini,
+ahora usa Groq** (API compatible con OpenAI, modelos tipo Llama).
+
+Gemini **no desapareció del todo**: se sigue usando, pero únicamente para generar
+los *embeddings* del sistema RAG (`app/ai/rag_builder.py` y `app/ai/rag_retriever.py`,
+con ChromaDB como base vectorial), a través del modelo `gemini-embedding-2`.
+
+En resumen:
+
+| Uso | Proveedor | Variable clave |
+|---|---|---|
+| Clasificar enunciado, extraer variables, chat, análisis | **Groq** | `GROQ_API_KEY` |
+| Embeddings para el RAG (contexto extra del tutor) | **Gemini** | `GEMINI_API_KEY` / `GEMINI_API_KEYS` |
 
 ## 1. Instalación
 
 ```bash
-cd or_tutor_backend
+cd Backend
 python3 -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edita `.env` con tu API key gratuita de Google Gemini (la consigues en
-https://aistudio.google.com/apikey):
+Edita `.env`:
 
 ```
-GEMINI_API_KEY=tu_api_key_gratuita_de_gemini
-GEMINI_MODEL=gemini-2.5-flash
+# Proveedor principal (clasificación, function calling, chat, análisis)
+GROQ_API_KEY=tu_api_key_de_groq       # la consigues gratis en https://console.groq.com
+GROQ_MODEL=llama3-70b-8192
+
+# Solo para embeddings del RAG (opcional, mejora el contexto del tutor)
+GEMINI_API_KEY=
+GEMINI_API_KEYS=
+
 DATABASE_URL=postgresql+psycopg2://or_tutor:or_tutor_password@localhost:15432/or_tutor
 FRONTEND_ORIGIN=http://localhost:5173
 ```
 
-Sin `GEMINI_API_KEY` configurada, la API responde con error 503 explicando cómo
+Sin `GROQ_API_KEY` configurada, la API responde con error explicando cómo
 configurarla — no hay modo de "datos de prueba" ni heurísticas locales de relleno:
 todos los parámetros numéricos que llegan al solver salen de la lectura real que
-Gemini hace del enunciado.
+el modelo hace del enunciado.
+
+Sin `GEMINI_API_KEY`/`GEMINI_API_KEYS`, el backend sigue funcionando con normalidad;
+simplemente el tutor no tendrá contexto adicional recuperado por RAG.
+
+Si vas a usar Postgres (recomendado, viene con `docker-compose.yml` en la raíz):
+
+```bash
+cd ..
+docker compose up -d
+```
+
+Si no defines `DATABASE_URL`, el proyecto cae automáticamente en SQLite
+(`sqlite:///./or_tutor.db`), sin configuración adicional.
 
 ## 2. Arrancar el servidor
 
@@ -57,9 +93,10 @@ Docs interactivas (Swagger) en: http://localhost:8000/docs
 | POST | `/api/problems/solve` | Recibe `{"statement": "..."}`, clasifica con IA, resuelve con Python, guarda en DB y crea una conversación. Devuelve `problem_id`, `module_type`, `params`, `solution`, `conversation_id`. |
 | POST | `/api/problems/{id}/sensitivity` | Corre el análisis de sensibilidad (perturbación paramétrica real) sobre un problema ya resuelto. |
 | GET | `/api/problems/{id}` | Devuelve el problema completo (enunciado, parámetros, solución, sensibilidad si ya se corrió). |
-| POST | `/api/chat` | Envía `{"conversation_id": N, "message": "..."}`. El tutor responde y, si hace falta, RE-CALCULA con los solvers reales (function calling) antes de contestar. |
+| POST | `/api/chat` | Envía `{"conversation_id": N, "message": "..."}`. El tutor responde (con contexto RAG si hay Gemini configurado) y, si hace falta, RE-CALCULA con los solvers reales (function calling) antes de contestar. |
 | GET | `/api/chat/{conversation_id}/history` | Historial completo de mensajes de una conversación. |
 | GET | `/api/history` | Lista de todos los problemas resueltos (para la pantalla "Registro IA" del frontend). |
+| GET | `/api/health` | Health check simple. |
 
 ## 4. Ejemplo de uso rápido (curl)
 
@@ -81,28 +118,31 @@ curl -X POST http://localhost:8000/api/chat \
 
 ```
 app/
-├── main.py                 # App FastAPI + CORS + rutas
-├── config.py                # Variables de entorno (.env)
-├── schemas.py                # Pydantic request/response
+├── main.py                    # App FastAPI + CORS + rutas + manejo de errores
+├── config.py                  # Variables de entorno (.env): Groq + Gemini + DB
+├── schemas.py                 # Pydantic request/response
 ├── db/
-│   ├── models.py             # Problem, Conversation, Message (SQLModel)
-│   └── session.py            # Conexión SQLite / creación de tablas
+│   ├── models.py               # Problem, Conversation, Message (SQLModel)
+│   └── session.py               # Conexión SQLite/Postgres + creación de tablas
 ├── ai/
-│   ├── tools.py               # 6 tools (una por tipo de ejercicio), en JSON Schema genérico
-│   ├── gemini_schema.py       # Traduce ese JSON Schema al dialecto de function calling de Gemini
-│   ├── classifier.py          # Enunciado -> tipo + variables (function_calling_config.mode="ANY")
-│   ├── tutor.py                # Chat socrático con function calling para recalcular
-│   ├── analysis.py             # Redacta el análisis pedagógico a partir de la solución+sensibilidad reales
-│   └── client.py               # Wrapper REST sobre la API de Gemini (generateContent)
+│   ├── tools.py                 # 6 tools (una por tipo de ejercicio), en JSON Schema genérico
+│   ├── gemini_schema.py         # Traduce ese JSON Schema al dialecto de function calling
+│   ├── classifier.py            # Enunciado -> tipo + variables (function calling forzado)
+│   ├── tutor.py                  # Chat socrático con function calling + contexto RAG
+│   ├── analysis.py               # Redacta el análisis pedagógico a partir de la solución+sensibilidad reales
+│   ├── client.py                  # Wrapper REST: Groq (chat/completions) + Gemini (embeddings)
+│   ├── key_manager.py             # Rotación automática entre varias GEMINI_API_KEYS (para embeddings)
+│   ├── rag_builder.py              # Indexa PDFs/TXT de la carpeta RAG/ en ChromaDB (usa embeddings de Gemini)
+│   └── rag_retriever.py            # Recupera contexto relevante de ChromaDB para el tutor
 ├── solvers/
-│   ├── lp_solver.py            # Programación Lineal (SciPy/HiGHS, con duales)
-│   ├── transport_solver.py     # Transporte (LP con balanceo automático)
-│   ├── network_solver.py       # Redes (NetworkX): ruta mínima, MST, flujo máx, asignación
-│   ├── ilp_solver.py           # PL Entera (PuLP/CBC, Branch & Bound + gap vs relajación)
-│   ├── dynamic_solver.py       # Programación Dinámica (recursión hacia atrás)
-│   ├── inventory_solver.py     # Inventarios (EOQ, EOQ+faltantes, EOQ+descuentos, EPQ, ROP)
-│   ├── sensitivity.py          # Motor GENÉRICO de sensibilidad (perturbación paramétrica)
-│   └── registry.py             # Dispatcher module_type -> solver
+│   ├── lp_solver.py             # Programación Lineal (SciPy/HiGHS, con duales)
+│   ├── transport_solver.py      # Transporte (LP con balanceo automático)
+│   ├── network_solver.py        # Redes (NetworkX): ruta mínima, MST, flujo máx, asignación
+│   ├── ilp_solver.py            # PL Entera (PuLP/CBC, Branch & Bound + gap vs relajación)
+│   ├── dynamic_solver.py        # Programación Dinámica (recursión hacia atrás)
+│   ├── inventory_solver.py      # Inventarios (EOQ, EOQ+faltantes, EOQ+descuentos, EPQ, ROP)
+│   ├── sensitivity.py           # Motor GENÉRICO de sensibilidad (perturbación paramétrica)
+│   └── registry.py              # Dispatcher module_type -> solver
 └── api/
     ├── routes_problems.py
     ├── routes_chat.py
@@ -121,19 +161,26 @@ y el desarrollo completo de fórmulas de inventarios están documentados en
 
 ## 7. Notas técnicas importantes
 
+- **Migración de proveedor de IA**: el flujo de texto (clasificación, extracción
+  de variables, chat, análisis) corre sobre **Groq**, no Gemini. `Gemini` quedó
+  reservado exclusivamente para embeddings del RAG.
 - **Sensibilidad de LP**: se usan los precios sombra (duales) reales que devuelve
   HiGHS al resolver — no son estimados.
 - **Sensibilidad de los demás módulos**: se usa un motor genérico de perturbación
   paramétrica (`solvers/sensitivity.py`) que vuelve a resolver el problema real
-  subiendo/bajando cada parámetro ±10%/±20%. Es válido pedagógicamente y funciona
-  igual para todos los tipos de ejercicio sin código adicional por módulo.
-- **Extracción estructurada real**: `classifier.py` fuerza a Gemini a llamar una
-  de las 6 tools declaradas en `tools.py` (`function_calling_config.mode="ANY"`),
+  subiendo/bajando cada parámetro ±10%/±20%.
+- **Extracción estructurada real**: `classifier.py` fuerza al modelo a llamar una
+  de las 6 tools declaradas en `tools.py` (function calling en modo forzado),
   así el JSON que llega al solver siempre cumple el schema esperado — nunca se
   parsea texto libre.
 - **El chat nunca "inventa" números**: cuando el estudiante pregunta "¿y si cambio
-  X?", Gemini vuelve a invocar los solvers reales con `recalculate_model` /
+  X?", el modelo vuelve a invocar los solvers reales con `recalculate_model` /
   `run_sensitivity_analysis` (function calling) en vez de estimar de memoria.
+- **RAG opcional**: si configuras `GEMINI_API_KEY`/`GEMINI_API_KEYS`, `tutor.py`
+  enriquece sus respuestas con fragmentos relevantes recuperados de ChromaDB
+  (`chroma_db/`, generado a partir de material en `RAG/` vía `rag_builder.py`).
+  Si no configuras Gemini, esta parte simplemente queda vacía y el resto de la
+  app funciona igual.
 - **Base de datos**: SQLite por defecto (cero configuración). Para producción,
-  cambia `DATABASE_URL` en `.env` a una URL de PostgreSQL — el código no cambia
-  porque SQLModel/SQLAlchemy son agnósticos al motor.
+  usa `docker-compose.yml` (Postgres) y define `DATABASE_URL` en `.env` — el
+  código no cambia porque SQLModel/SQLAlchemy son agnósticos al motor.

@@ -46,7 +46,8 @@ def _do_request(api_key: str, payload: dict, use_model: str) -> dict:
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "or-tutor-backend/1.0 (+https://github.com/)",
         },
         method="POST",
     )
@@ -130,14 +131,14 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
     except AllKeysExhaustedError as exc:
         raise MissingApiKeyError(str(exc)) from exc
 
-
 def _do_batch_embed(api_key: str, payload: dict) -> dict:
     request = Request(
         f"{GEMINI_BASE_URL}/models/gemini-embedding-2:batchEmbedContents",
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "x-goog-api-key": api_key
+            "x-goog-api-key": api_key,
+            "User-Agent": "or-tutor-backend/1.0 (+https://github.com/)",
         },
         method="POST",
     )
