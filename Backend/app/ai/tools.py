@@ -24,12 +24,20 @@ LP_TOOL = {
         "type": "object",
         "properties": {
             "variables": {"type": "array", "items": STR, "description": "Nombres cortos de variables, ej. ['x1','x2']"},
-            "var_labels": {"type": "object", "description": "Mapa variable -> descripción legible", "additionalProperties": STR},
+            "var_labels": {
+                "type": "object",
+                "description": "Mapa variable -> descripción legible tomada del enunciado. OBLIGATORIO: debe tener una entrada por cada variable listada en 'variables' (ej. {'x1': 'Marcos de puertas', 'x2': 'Marcos de ventanas'}). Nunca lo dejes vacío.",
+                "additionalProperties": STR,
+            },
             "objective": {
                 "type": "object",
                 "properties": {
                     "sense": {"type": "string", "enum": ["max", "min"]},
-                    "coefficients": {"type": "object", "additionalProperties": NUM},
+                    "coefficients": {
+                        "type": "object",
+                        "description": "Mapa variable -> coeficiente numérico de la función objetivo. OBLIGATORIO: una entrada por cada variable en 'variables', con el número EXACTO del enunciado (ej. {'x1': 3, 'x2': 5}). Nunca lo dejes vacío.",
+                        "additionalProperties": NUM,
+                    },
                 },
                 "required": ["sense", "coefficients"],
             },
@@ -39,7 +47,11 @@ LP_TOOL = {
                     "type": "object",
                     "properties": {
                         "name": STR,
-                        "coefficients": {"type": "object", "additionalProperties": NUM},
+                        "coefficients": {
+                            "type": "object",
+                            "description": "Mapa variable -> coeficiente numérico de ESTA restricción. Incluye solo las variables que aparecen en ella, con su número exacto (ej. {'x1': 1} si la restricción es x1 <= 4). Nunca lo dejes vacío.",
+                            "additionalProperties": NUM,
+                        },
                         "relation": {"type": "string", "enum": ["<=", ">=", "="]},
                         "rhs": NUM,
                     },
@@ -101,13 +113,25 @@ ILP_TOOL = {
         "type": "object",
         "properties": {
             "variables": {"type": "array", "items": STR},
-            "var_labels": {"type": "object", "additionalProperties": STR},
-            "var_types": {"type": "object", "description": "variable -> 'integer'|'binary'|'continuous'", "additionalProperties": STR},
+            "var_labels": {
+                "type": "object",
+                "description": "Mapa variable -> descripción legible. OBLIGATORIO: una entrada por cada variable en 'variables'. Nunca lo dejes vacío.",
+                "additionalProperties": STR,
+            },
+            "var_types": {
+                "type": "object",
+                "description": "variable -> 'integer'|'binary'|'continuous'. OBLIGATORIO: una entrada por cada variable en 'variables'. Nunca lo dejes vacío.",
+                "additionalProperties": STR,
+            },
             "objective": {
                 "type": "object",
                 "properties": {
                     "sense": {"type": "string", "enum": ["max", "min"]},
-                    "coefficients": {"type": "object", "additionalProperties": NUM},
+                    "coefficients": {
+                        "type": "object",
+                        "description": "Mapa variable -> coeficiente numérico de la función objetivo. OBLIGATORIO: una entrada por cada variable, con el número EXACTO del enunciado. Nunca lo dejes vacío.",
+                        "additionalProperties": NUM,
+                    },
                 },
                 "required": ["sense", "coefficients"],
             },
@@ -117,7 +141,11 @@ ILP_TOOL = {
                     "type": "object",
                     "properties": {
                         "name": STR,
-                        "coefficients": {"type": "object", "additionalProperties": NUM},
+                        "coefficients": {
+                            "type": "object",
+                            "description": "Mapa variable -> coeficiente numérico de ESTA restricción. Nunca lo dejes vacío.",
+                            "additionalProperties": NUM,
+                        },
                         "relation": {"type": "string", "enum": ["<=", ">=", "="]},
                         "rhs": NUM,
                     },

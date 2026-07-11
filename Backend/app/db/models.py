@@ -32,6 +32,7 @@ class Problem(SQLModel, table=True):
     solution_json: Optional[str] = None
     sensitivity_json: Optional[str] = None
     analysis_text: Optional[str] = None  # análisis narrativo generado por la IA (paso 3 del flujo)
+    verification_json: Optional[str] = None  # resultado de la doble verificación Groq+Gemini (paso 1)
 
     conversations: list["Conversation"] = Relationship(back_populates="problem")
 
@@ -59,6 +60,12 @@ class Problem(SQLModel, table=True):
 
     def set_analysis(self, text: str) -> None:
         self.analysis_text = text
+
+    def get_verification(self) -> Optional[dict]:
+        return json.loads(self.verification_json) if self.verification_json else None
+
+    def set_verification(self, data: dict) -> None:
+        self.verification_json = json.dumps(data, ensure_ascii=False)
 
 
 class Conversation(SQLModel, table=True):

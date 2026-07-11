@@ -1,15 +1,22 @@
 """
-Wrapper delgado sobre la API REST de Gemini (generateContent). Todo el
-resto de app/ai/ (classifier.py, analysis.py, tutor.py) pasa por aquí
-para hacer la llamada HTTP real, así la lógica de armar el payload y
+Wrapper delgado sobre dos proveedores de IA:
+
+  - Groq (`generate_content`): API compatible con OpenAI (chat.completions),
+    usada como motor A de clasificación/chat/tutor.
+  - Gemini (`generate_content_gemini`): API REST nativa `generateContent`,
+    usada como motor B de clasificación (doble verificación, ver
+    app/ai/classifier.py) y para embeddings (`get_embeddings`).
+
+Todo el resto de app/ai/ (classifier.py, analysis.py, tutor.py) pasa por
+aquí para hacer la llamada HTTP real, así la lógica de armar el payload y
 leer errores vive en un solo lugar.
 
-No usamos el SDK oficial (google-generativeai) para no agregar una
-dependencia nueva: con urllib (stdlib) alcanza para un cliente REST
-simple.
+No usamos SDKs oficiales para no agregar dependencias nuevas: con urllib
+(stdlib) alcanza para clientes REST simples.
 
-Soporta múltiples GEMINI_API_KEY (ver app/ai/key_manager.py): si la key
-en uso agota su cuota, se reintenta automáticamente con la siguiente.
+Gemini soporta múltiples GEMINI_API_KEY (ver app/ai/key_manager.py): si
+la key en uso agota su cuota, se reintenta automáticamente con la
+siguiente.
 """
 from __future__ import annotations
 
@@ -17,6 +24,7 @@ import json
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from app.ai.gemini_schema import to_gemini_tools
 from app.ai.key_manager import (
     AllKeysExhaustedError,
     NoApiKeysAvailableError,
@@ -38,6 +46,18 @@ class GeminiAPIError(LLMAPIError):
 def has_ai_configured() -> bool:
     from app.config import settings
     return bool(settings.groq_api_key)
+
+
+def has_gemini_configured() -> bool:
+    from app.config import settings
+    return bool(settings.resolved_api_keys())
+
+
+def has_dual_verification_configured() -> bool:
+    """True si hay lo necesario para la doble verificación de clasificación
+    (Groq + Gemini). Si falta alguno, classify_and_extract debe fallar con
+    un error explícito en vez de degradar silenciosamente a un solo motor."""
+    return has_ai_configured() and has_gemini_configured()
 
 
 def _do_request(api_key: str, payload: dict, use_model: str) -> dict:
@@ -96,6 +116,109 @@ def generate_content(
         payload["tool_choice"] = tool_choice
 
     return _do_request(api_key, payload, use_model)
+
+
+def _messages_to_gemini_payload(messages: list[dict]) -> tuple[dict | None, list[dict]]:
+    """Convierte los `messages` en formato OpenAI (role/content) que ya usa
+    todo app/ai/ al formato que espera generateContent: un
+    `systemInstruction` separado más una lista de `contents` con role
+    "user"/"model" (Gemini no tiene role "system" dentro de contents)."""
+    system_instruction = None
+    contents: list[dict] = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content", "")
+        if role == "system":
+            system_instruction = {"parts": [{"text": content}]}
+        elif role == "assistant":
+            contents.append({"role": "model", "parts": [{"text": content}]})
+        else:
+            contents.append({"role": "user", "parts": [{"text": content}]})
+    return system_instruction, contents
+
+
+def _do_request_gemini(api_key: str, payload: dict, model: str) -> dict:
+    request = Request(
+        f"{GEMINI_BASE_URL}/models/{model}:generateContent",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+            "User-Agent": "or-tutor-backend/1.0 (+https://github.com/)",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=60) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            usage = result.get("usageMetadata", {})
+            if usage:
+                print(
+                    f"📊 [Gemini API] Tokens consumidos - Prompt: {usage.get('promptTokenCount', 0)} "
+                    f"| Respuesta: {usage.get('candidatesTokenCount', 0)} "
+                    f"| TOTAL: {usage.get('totalTokenCount', 0)}"
+                )
+            return result
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise GeminiAPIError(f"Gemini devolvió HTTP {exc.code}: {detail}") from exc
+    except URLError as exc:
+        raise GeminiAPIError(f"No se pudo contactar a Gemini: {exc}") from exc
+    except (json.JSONDecodeError, TimeoutError, OSError) as exc:
+        raise GeminiAPIError(f"Respuesta inesperada de Gemini: {exc}") from exc
+
+
+def generate_content_gemini(
+    *,
+    messages: list[dict],
+    tools: list[dict] | None = None,
+    tool_choice: str | None = None,
+    model: str | None = None,
+    temperature: float = 0.2,
+    max_tokens: int = 2000,
+) -> dict:
+    """Motor B de clasificación (ver app/ai/classifier.py): llama a la API
+    nativa `generateContent` de Gemini, usando function calling FORZADO
+    (mode "ANY") sobre las mismas tools genéricas de app/ai/tools.py
+    (traducidas por app/ai/gemini_schema.py), para que su salida sea
+    directamente comparable con la de Groq (generate_content).
+
+    Rota automáticamente entre las GEMINI_API_KEY configuradas si alguna
+    agota su cuota (ver app/ai/key_manager.py).
+    """
+    from app.config import settings
+
+    use_model = model or settings.gemini_model
+    system_instruction, contents = _messages_to_gemini_payload(messages)
+
+    payload: dict = {
+        "contents": contents,
+        "generationConfig": {
+            "temperature": temperature,
+            "maxOutputTokens": max_tokens,
+        },
+    }
+    if system_instruction:
+        payload["systemInstruction"] = system_instruction
+    if tools:
+        payload["tools"] = to_gemini_tools(tools)
+    if tool_choice == "required" and tools:
+        allowed_names = [t["name"] for t in tools]
+        payload["toolConfig"] = {
+            "functionCallingConfig": {
+                "mode": "ANY",
+                "allowedFunctionNames": allowed_names,
+            }
+        }
+
+    try:
+        return key_manager.call_with_rotation(
+            lambda api_key: _do_request_gemini(api_key, payload, use_model)
+        )
+    except NoApiKeysAvailableError as exc:
+        raise MissingApiKeyError(str(exc)) from exc
+    except AllKeysExhaustedError as exc:
+        raise MissingApiKeyError(str(exc)) from exc
 
 
 def get_embeddings(texts: list[str]) -> list[list[float]]:

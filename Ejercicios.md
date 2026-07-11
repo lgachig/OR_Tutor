@@ -10,19 +10,9 @@ bruta), para que puedas comparar contra lo que devuelva el backend.
 ## 1. Programación Lineal (LP)
 
 ### Enunciado
-> Una fábrica produce ventanas y puertas de vidrio. Cada ventana deja una
-> ganancia de $3 y cada puerta deja una ganancia de $5. La producción pasa por
-> 3 plantas: en la Planta 1 se fabrica el marco de las puertas, que tiene
-> capacidad para 4 puertas por semana (no afecta a las ventanas). En la
-> Planta 2 se fabrica el marco de las ventanas, con capacidad para 12
-> unidades de ventana por semana (usa 2 unidades de capacidad por ventana).
-> En la Planta 3 se ensamblan ambos productos, con 18 horas disponibles por
-> semana: cada ventana usa 3 horas y cada puerta usa 2 horas. ¿Cuántas
-> ventanas y puertas se deben producir por semana para maximizar la
-> ganancia?
+> Una fábrica produce ventanas y puertas de vidrio. Cada ventana deja una ganancia de $3 y cada puerta deja una ganancia de $5. La producción pasa por 3 plantas: en la Planta 1 se fabrica el marco de las puertas, que tiene capacidad para 4 puertas por semana (no afecta a las ventanas). En la Planta  2 se fabrica el marco de las ventanas, con capacidad para 12 unidades de ventana por semana (usa 2 unidades de capacidad por ventana). En la Planta 3 se ensamblan ambos productos, con 18 horas disponibles por semana: cada ventana usa 3 horas y cada puerta usa 2 horas. ¿Cuántas ventanas y puertas se deben producir por semana para maximizar la ganancia?
 
-*(Es el clásico problema "Wyndor Glass Co.": x = puertas, y = ventanas;
-x≤4; 2y≤12; 3x+2y≤18; max 3x+5y)*
+*(Es el clásico problema "Wyndor Glass Co.": x = puertas, y = ventanas; x≤4; 2y≤12; 3x+2y≤18; max 3x+5y)*
 
 ### Resultado esperado
 | Variable | Valor |

@@ -1,26 +1,51 @@
 """
-Paso 1 del flujo: enunciado en texto -> Gemini decide qué tipo de
-problema es Y extrae las variables, en una sola llamada, usando
-function calling FORZADO (tool_config.function_calling_config.mode =
-"ANY", restringido a las 6 functions de app/ai/tools.py). Esto
-garantiza que la respuesta sea siempre un modelo estructurado listo
-para pasarle al solver de Python correspondiente — igual que antes,
-solo que ahora el motor detrás es Gemini en vez de Claude.
+Paso 1 del flujo: enunciado en texto -> DOS motores de IA independientes
+(Groq/Llama y Gemini) clasifican el ejercicio Y extraen sus variables,
+cada uno con function calling FORZADO sobre las mismas 6 tools de
+app/ai/tools.py. Esto es una verificación cruzada ("doble
+autenticación"): si el enunciado pertenece de verdad al grupo X, ambos
+motores -entrenados y operados por proveedores distintos- deberían
+coincidir en X de forma independiente.
 
-Este módulo NO tiene fallback con datos de prueba/heurísticos: si no
-hay GEMINI_API_KEY configurada, se lanza un error explícito. Todos
+Flujo de verificación:
+  1. Se llama a Groq y a Gemini (misma pregunta, mismas tools, cero
+     contexto compartido entre ellos).
+  2. Si ambos eligen el mismo module_type -> se acepta esa clasificación
+     y se avanza al solver.
+  3. Si NO coinciden, entran en una ronda de "discusión": a cada motor
+     se le muestra la clasificación (y el razonamiento) del OTRO motor y
+     se le pide reconsiderar su propia respuesta, justificando si
+     mantiene su grupo o cambia. Esto se repite hasta MAX_DISCUSSION_ROUNDS
+     veces o hasta que ambos convergan.
+  4. Si tras la discusión siguen sin coincidir, se hace un ARBITRAJE
+     final: una tercera llamada (juez) recibe el enunciado + ambas
+     clasificaciones con su justificación y decide de forma definitiva
+     cuál es el grupo correcto, extrayendo los parámetros finales. Solo
+     entonces se avanza al siguiente paso del pipeline.
+
+Este módulo NO tiene fallback con datos de prueba/heurísticos: si falta
+GROQ_API_KEY o GEMINI_API_KEY, se lanza un error explícito, porque la
+doble verificación necesita a los DOS proveedores configurados. Todos
 los parámetros numéricos que llegan al solver salen de la lectura real
-que Gemini hace del enunciado que el usuario envía.
+que los modelos hacen del enunciado que el usuario envía.
 """
 from __future__ import annotations
 
 import json
-from app.ai.client import generate_content
+
+from app.ai.client import (
+    MissingApiKeyError,
+    generate_content,
+    generate_content_gemini,
+    has_dual_verification_configured,
+)
 from app.ai.tools import CLASSIFICATION_TOOLS, TOOL_NAME_TO_MODULE
 
-SYSTEM_PROMPT = """Eres el motor de clasificación de OR Tutor, un tutor de Investigación \
-Operativa. Tu única tarea es leer el enunciado de un ejercicio (en español) y llamar a la \
-tool correcta (submit_lp_model, submit_transport_model, submit_network_model, \
+MAX_DISCUSSION_ROUNDS = 2
+
+SYSTEM_PROMPT = """Eres uno de los dos motores de clasificación de OR Tutor, un tutor de \
+Investigación Operativa. Tu única tarea es leer el enunciado de un ejercicio (en español) y \
+llamar a la tool correcta (submit_lp_model, submit_transport_model, submit_network_model, \
 submit_ilp_model, submit_dp_model o submit_inventory_model) extrayendo TODOS los \
 parámetros numéricos y estructurales necesarios para resolverlo matemáticamente.
 
@@ -29,6 +54,9 @@ Reglas importantes:
 inventes ni sustituyas cifras por valores "típicos de libro" si el enunciado ya las da.
 - Si el problema involucra variables enteras/binarias (unidades no fraccionables \
 relevantes, decisiones sí/no, selección de proyectos) usa submit_ilp_model, NO submit_lp_model.
+- Si el problema es secuencial por ETAPAS (asignar un recurso limitado entre varias \
+etapas/actividades) usa submit_dp_model, aunque también podría plantearse como LP: la \
+estructura por etapas manda.
 - Si es transporte pero está desbalanceado, extrae los datos tal cual (oferta/demanda \
 reales); el balanceo con origen/destino ficticio lo hace el backend automáticamente.
 - Solo si el enunciado realmente NO da un dato numérico indispensable para armar el \
@@ -36,6 +64,9 @@ modelo (por ejemplo, falta el costo de una restricción), puedes usar un supuest
 razonable, pero DEBES explicarlo explícitamente en un mensaje de texto ANTES de \
 llamar a la tool, dejando claro qué asumiste y por qué. Si el enunciado sí trae el \
 dato, ese es el que usas, siempre.
+- Antes de llamar a la tool, escribe en una frase breve por qué el ejercicio pertenece \
+a ese grupo (qué señales del enunciado lo indican). Esa frase es tu justificación y \
+puede ser mostrada al otro motor de clasificación si hay desacuerdo.
 - Usa nombres de variables cortos y consistentes (x1, x2, ... o similares) y coloca \
 las descripciones legibles en var_labels, tomadas del enunciado.
 - Los nombres de orígenes/destinos/nodos/etapas deben reflejar los del enunciado \
@@ -43,47 +74,319 @@ cuando estén disponibles (por ejemplo "Fábrica 1" en vez de "O1"), si el enunc
 los nombra explícitamente.
 """
 
-def classify_and_extract(statement: str) -> dict:
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Enunciado del ejercicio:\n\n{statement}"}
-    ]
+ARBITRATOR_SYSTEM_PROMPT = """Eres el ÁRBITRO FINAL de clasificación de OR Tutor. Dos \
+motores de IA independientes analizaron el mismo enunciado y, tras discutirlo, siguen \
+sin ponerse de acuerdo sobre a qué grupo de Investigación Operativa pertenece. Te toca \
+decidir de forma DEFINITIVA.
+
+Se te dará el enunciado original y las dos posturas (con su justificación). Debes:
+1. Leer el enunciado tú mismo, sin asumir que ninguna de las dos posturas es correcta.
+2. Decidir cuál de los dos grupos (o eventualmente un tercero, si ambos motores se \
+equivocaron) es el correcto según la estructura matemática real del problema.
+3. Llamar a la tool correspondiente (submit_lp_model, submit_transport_model, \
+submit_network_model, submit_ilp_model, submit_dp_model o submit_inventory_model) \
+extrayendo TODOS los parámetros numéricos exactos del enunciado, igual que harías si \
+fueras el único motor. No te limites a "elegir" entre los parámetros ya propuestos: \
+vuelve a extraerlos tú mismo del enunciado.
+4. Antes de llamar a la tool, explica en 1-2 frases por qué tu decisión es la correcta \
+y, si corresponde, en qué se equivocó el motor que no tenía razón.
+"""
+
+
+class DualVerificationError(RuntimeError):
+    """Se lanza cuando falta configuración para poder correr los DOS
+    motores (Groq + Gemini) que exige la doble verificación."""
+
+
+def _parse_groq_response(response: dict) -> dict:
+    choices = response.get("choices") or []
+    if not choices:
+        raise RuntimeError("Groq no devolvió ninguna respuesta. Intenta reformular el enunciado.")
+
+    message = choices[0].get("message", {})
+    tool_calls = message.get("tool_calls", [])
+    text_content = message.get("content", "")
+
+    if not tool_calls:
+        raise RuntimeError("Groq no devolvió una clasificación estructurada. Intenta reformular el enunciado.")
+
+    function_call = tool_calls[0].get("function", {})
+    tool_name = function_call.get("name")
+    if tool_name not in TOOL_NAME_TO_MODULE:
+        raise RuntimeError(f"Groq llamó a una función desconocida: {tool_name}")
+
+    try:
+        params = json.loads(function_call.get("arguments", "{}"))
+    except json.JSONDecodeError:
+        params = {}
+
+    return {
+        "engine": "groq",
+        "module_type": TOOL_NAME_TO_MODULE[tool_name],
+        "params": params,
+        "reasoning": text_content.strip() if text_content and text_content.strip() else None,
+    }
+
+
+def _parse_gemini_response(response: dict) -> dict:
+    candidates = response.get("candidates") or []
+    if not candidates:
+        feedback = response.get("promptFeedback")
+        raise RuntimeError(f"Gemini no devolvió ninguna respuesta ({feedback}). Intenta reformular el enunciado.")
+
+    parts = candidates[0].get("content", {}).get("parts", [])
+    function_call = None
+    text_chunks = []
+    for part in parts:
+        if "functionCall" in part:
+            function_call = part["functionCall"]
+        elif "text" in part:
+            text_chunks.append(part["text"])
+
+    if not function_call:
+        raise RuntimeError("Gemini no devolvió una clasificación estructurada. Intenta reformular el enunciado.")
+
+    tool_name = function_call.get("name")
+    if tool_name not in TOOL_NAME_TO_MODULE:
+        raise RuntimeError(f"Gemini llamó a una función desconocida: {tool_name}")
+
+    params = function_call.get("args", {}) or {}
+    reasoning = " ".join(chunk.strip() for chunk in text_chunks if chunk.strip()) or None
+
+    return {
+        "engine": "gemini",
+        "module_type": TOOL_NAME_TO_MODULE[tool_name],
+        "params": params,
+        "reasoning": reasoning,
+    }
+
+
+def _call_groq(statement: str, extra_context: str | None = None) -> dict:
+    user_content = f"Enunciado del ejercicio:\n\n{statement}"
+    if extra_context:
+        user_content += f"\n\n{extra_context}"
 
     response = generate_content(
-        messages=messages,
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
         tools=CLASSIFICATION_TOOLS,
         tool_choice="required",
         max_tokens=2000,
     )
+    return _parse_groq_response(response)
 
-    choices = response.get("choices") or []
-    if not choices:
-        raise RuntimeError("La IA no devolvió ninguna respuesta. Intenta reformular el enunciado.")
 
-    message = choices[0].get("message", {})
-    tool_calls = message.get("tool_calls", [])
-    
-    # Groq podría devolver un razonamiento previo en content
-    text_content = message.get("content", "")
+def _call_gemini(statement: str, extra_context: str | None = None) -> dict:
+    user_content = f"Enunciado del ejercicio:\n\n{statement}"
+    if extra_context:
+        user_content += f"\n\n{extra_context}"
 
-    if not tool_calls:
-        raise RuntimeError("La IA no devolvió una clasificación estructurada. Intenta reformular el enunciado.")
+    response = generate_content_gemini(
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        tools=CLASSIFICATION_TOOLS,
+        tool_choice="required",
+        max_tokens=2000,
+    )
+    return _parse_gemini_response(response)
 
-    function_call = tool_calls[0].get("function", {})
-    tool_name = function_call.get("name")
-    
-    if tool_name not in TOOL_NAME_TO_MODULE:
-        raise RuntimeError(f"La IA llamó a una función desconocida: {tool_name}")
 
-    module_type = TOOL_NAME_TO_MODULE[tool_name]
-    
+def _build_discussion_context(own: dict, other: dict, other_name: str) -> str:
+    other_reasoning = other.get("reasoning") or "(no dio justificación explícita)"
+    return (
+        f"IMPORTANTE - Desacuerdo detectado: otro motor de IA ({other_name}) analizó este "
+        f"mismo enunciado y clasificó el ejercicio en el grupo '{other['module_type']}', "
+        f"con esta justificación: \"{other_reasoning}\"\n\n"
+        f"Tú lo habías clasificado como '{own['module_type']}'. Vuelve a leer el enunciado "
+        f"con cuidado y decide: ¿mantienes tu grupo o cambias al que propone el otro motor? "
+        f"Explica brevemente tu decisión final ANTES de llamar a la tool, y luego llama a la "
+        f"tool que corresponda al grupo que consideres correcto, con los parámetros completos."
+    )
+
+
+def _arbitrate(statement: str, groq_result: dict, gemini_result: dict) -> dict:
+    """Tercera llamada (a Groq, por ser el motor más rápido/económico) que
+    actúa como juez cuando, tras discutir, los dos motores originales
+    siguen sin coincidir. Vuelve a extraer los parámetros desde cero."""
+    groq_reasoning = groq_result.get("reasoning") or "(no dio justificación explícita)"
+    gemini_reasoning = gemini_result.get("reasoning") or "(no dio justificación explícita)"
+
+    user_content = (
+        f"Enunciado del ejercicio:\n\n{statement}\n\n"
+        f"Postura del motor Groq/Llama: grupo '{groq_result['module_type']}'. "
+        f"Justificación: \"{groq_reasoning}\"\n\n"
+        f"Postura del motor Gemini: grupo '{gemini_result['module_type']}'. "
+        f"Justificación: \"{gemini_reasoning}\"\n\n"
+        f"Decide cuál es el grupo correcto y llama a la tool definitiva."
+    )
+
+    response = generate_content(
+        messages=[
+            {"role": "system", "content": ARBITRATOR_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        tools=CLASSIFICATION_TOOLS,
+        tool_choice="required",
+        max_tokens=2000,
+    )
+    result = _parse_groq_response(response)
+    result["engine"] = "arbitro"
+    return result
+
+
+def _is_empty(value) -> bool:
+    """Considera 'vacío' None, strings vacíos, y dicts/listas vacíos."""
+    if value is None:
+        return True
+    if isinstance(value, (dict, list, str)) and len(value) == 0:
+        return True
+    return False
+
+
+def _merge_params(primary: dict, secondary: dict) -> dict:
+    """Fusiona los parámetros de los dos motores cuando ya coincidieron en
+    el module_type. No basta con "elegir un ganador": si Gemini devolvió
+    'objective.coefficients' o 'var_labels' vacíos (mapas de clave libre
+    que a veces salen incompletos, ver app/ai/gemini_schema.py) pero Groq
+    sí los llenó (o viceversa), tomamos el valor NO VACÍO campo por campo
+    en vez de perder esos datos.
+
+    `primary` manda cuando ambos traen algo; solo se recurre a
+    `secondary` cuando el campo de `primary` viene vacío."""
+    if not isinstance(primary, dict) or not isinstance(secondary, dict):
+        return primary if not _is_empty(primary) else secondary
+
+    merged = dict(primary)
+    for key, secondary_value in secondary.items():
+        primary_value = merged.get(key)
+        if isinstance(primary_value, dict) and isinstance(secondary_value, dict):
+            merged[key] = _merge_params(primary_value, secondary_value)
+        elif _is_empty(primary_value) and not _is_empty(secondary_value):
+            merged[key] = secondary_value
+        elif key not in merged:
+            merged[key] = secondary_value
+    return merged
+
+
+def _sanitize_params(module_type: str, params: dict) -> dict:
+    """Red de seguridad post-fusión: en 'lp' e 'ilp' toda clave de
+    coeficiente (objective.coefficients, var_labels, var_types, y cada
+    constraints[].coefficients) DEBE corresponder a una variable listada
+    en 'variables'. Si la fusión entre los dos motores coló una clave que
+    un motor nombró distinto al otro (ej. 'x' quedó de un motor mientras
+    la lista oficial de variables es ['x1','x2']), la eliminamos aquí
+    para no romper el solver con un KeyError críptico. Las variables
+    faltantes se completan con valores neutros (0 / el propio nombre /
+    continuous)."""
+    if module_type not in ("lp", "ilp"):
+        return params
+
+    variables = params.get("variables") or []
+    variable_set = set(variables)
+
+    def _clean_map(raw: dict, default_factory) -> dict:
+        if not isinstance(raw, dict):
+            raw = {}
+        cleaned = {v: raw[v] for v in variables if v in raw}
+        for v in variables:
+            cleaned.setdefault(v, default_factory(v))
+        return cleaned
+
+    if "var_labels" in params or variables:
+        params["var_labels"] = _clean_map(params.get("var_labels", {}), lambda v: v)
+
+    if module_type == "ilp":
+        params["var_types"] = _clean_map(params.get("var_types", {}), lambda v: "continuous")
+
+    objective = params.get("objective") or {}
+    if objective:
+        objective["coefficients"] = {
+            v: c for v, c in (objective.get("coefficients") or {}).items() if v in variable_set
+        }
+        for v in variables:
+            objective["coefficients"].setdefault(v, 0)
+        params["objective"] = objective
+
+    for cons in params.get("constraints") or []:
+        cons["coefficients"] = {
+            v: c for v, c in (cons.get("coefficients") or {}).items() if v in variable_set
+        }
+
+    return params
+
+
+def classify_and_extract(statement: str) -> dict:
+    if not has_dual_verification_configured():
+        raise DualVerificationError(
+            "La doble verificación de clasificación necesita AMBOS proveedores "
+            "configurados: GROQ_API_KEY y GEMINI_API_KEY (o GEMINI_API_KEYS). "
+            "Revisa tu archivo .env."
+        )
+
     try:
-        params = json.loads(function_call.get("arguments", "{}"))
-    except json.DecodeError:
-        params = {}
+        groq_result = _call_groq(statement)
+        gemini_result = _call_gemini(statement)
+    except MissingApiKeyError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"Error en la primera pasada de clasificación: {exc}") from exc
+
+    rounds_used = 0
+    while groq_result["module_type"] != gemini_result["module_type"] and rounds_used < MAX_DISCUSSION_ROUNDS:
+        rounds_used += 1
+        groq_context = _build_discussion_context(groq_result, gemini_result, "Gemini")
+        gemini_context = _build_discussion_context(gemini_result, groq_result, "Groq/Llama")
+        try:
+            groq_result = _call_groq(statement, extra_context=groq_context)
+            gemini_result = _call_gemini(statement, extra_context=gemini_context)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Error durante la ronda de discusión #{rounds_used}: {exc}") from exc
+
+    agreement = groq_result["module_type"] == gemini_result["module_type"]
+
+    if agreement:
+        # Ambos coinciden en el grupo: FUSIONAMOS los parámetros campo por
+        # campo (no elegimos un solo motor "ganador"). Esto evita perder
+        # datos cuando uno de los dos trae un mapa de forma libre vacío
+        # (objective.coefficients, var_labels, var_types) mientras el otro
+        # sí lo llenó — antes esto causaba filas vacías en la tabla de
+        # parámetros extraídos aunque el enunciado sí traía esos datos.
+        merged_params = _merge_params(gemini_result.get("params", {}), groq_result.get("params", {}))
+        final = {
+            "engine": "groq+gemini",
+            "module_type": gemini_result["module_type"],
+            "params": merged_params,
+            "reasoning": gemini_result.get("reasoning") or groq_result.get("reasoning"),
+        }
+        resolution_method = "acuerdo_inicial" if rounds_used == 0 else "acuerdo_tras_discusion"
+    else:
+        try:
+            final = _arbitrate(statement, groq_result, gemini_result)
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Error en el arbitraje final de clasificación: {exc}") from exc
+        resolution_method = "arbitraje"
+
+    verification = {
+        "groq_module_type": groq_result["module_type"],
+        "groq_reasoning": groq_result.get("reasoning"),
+        "gemini_module_type": gemini_result["module_type"],
+        "gemini_reasoning": gemini_result.get("reasoning"),
+        "final_module_type": final["module_type"],
+        "agreement": agreement,
+        "discussion_rounds": rounds_used,
+        "resolution_method": resolution_method,
+    }
+
+    assumptions_note = final.get("reasoning")
+    sanitized_params = _sanitize_params(final["module_type"], final["params"])
 
     return {
-        "module_type": module_type,
-        "params": params,
-        "assumptions_note": text_content if text_content and text_content.strip() else None,
+        "module_type": final["module_type"],
+        "params": sanitized_params,
+        "assumptions_note": assumptions_note,
+        "verification": verification,
     }

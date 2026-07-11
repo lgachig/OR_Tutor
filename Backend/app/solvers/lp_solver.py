@@ -37,6 +37,12 @@ def _build_matrices(model: dict[str, Any]):
     obj_coef = model["objective"]["coefficients"]
     c = np.zeros(n)
     for v, coef in obj_coef.items():
+        if v not in idx:
+            raise ValueError(
+                f"La IA usó la variable '{v}' en la función objetivo, pero no está "
+                f"en la lista de variables del modelo {variables}. Intenta reformular "
+                f"el enunciado o vuelve a intentarlo."
+            )
         c[idx[v]] = coef
     # linprog SIEMPRE minimiza -> si es MAX, invertimos signo
     c_used = -c if sense == "max" else c
@@ -48,6 +54,12 @@ def _build_matrices(model: dict[str, Any]):
     for cons in model["constraints"]:
         row = np.zeros(n)
         for v, coef in cons["coefficients"].items():
+            if v not in idx:
+                raise ValueError(
+                    f"La IA usó la variable '{v}' en la restricción "
+                    f"'{cons.get('name', '(sin nombre)')}', pero no está en la lista "
+                    f"de variables del modelo {variables}. Intenta reformular el enunciado."
+                )
             row[idx[v]] = coef
         relation = cons["relation"]
         rhs = float(cons["rhs"])

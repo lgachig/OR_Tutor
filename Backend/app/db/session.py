@@ -17,6 +17,9 @@ def init_db() -> None:
         if "analysis_text" not in columns:
             with engine.begin() as connection:
                 connection.execute(text("ALTER TABLE problem ADD COLUMN analysis_text TEXT"))
+        if "verification_json" not in columns:
+            with engine.begin() as connection:
+                connection.execute(text("ALTER TABLE problem ADD COLUMN verification_json TEXT"))
 
 
 def get_session():

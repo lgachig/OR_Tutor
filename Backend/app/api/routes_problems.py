@@ -4,7 +4,7 @@ from sqlmodel import Session
 from app.db.session import get_session
 from app.db.models import Problem, Conversation
 from app.schemas import SolveRequest, SolveResponse, SensitivityResponse
-from app.ai.classifier import classify_and_extract
+from app.ai.classifier import DualVerificationError, classify_and_extract
 from app.ai.analysis import generate_analysis, generate_academic_sensitivity
 from app.ai.client import MissingApiKeyError
 from app.solvers.registry import get_solver, default_sensitivity_paths
@@ -17,22 +17,28 @@ router = APIRouter(prefix="/api/problems", tags=["problems"])
 def solve_problem(req: SolveRequest, session: Session = Depends(get_session)):
     """
     Flujo completo:
-    1) IA (Gemini) clasifica el enunciado + extrae variables reales (classify_and_extract)
+    1) DOBLE VERIFICACIÓN: Groq y Gemini clasifican el enunciado + extraen variables
+       en paralelo (classify_and_extract). Si no coinciden en el grupo, discuten entre
+       ellos (hasta 2 rondas) mostrándose sus justificaciones; si siguen sin coincidir,
+       un tercer llamado hace de árbitro y decide el grupo final. Solo con un resultado
+       ya consensuado (o arbitrado) se avanza al siguiente paso.
     2) Se envían esas variables al solver de Python correspondiente (scipy/PuLP/NetworkX)
     3) Python corre además el análisis de sensibilidad paramétrico real
     4) Se le devuelve TODO (params + solución + sensibilidad) a la IA para que redacte
        el análisis estructurado (interpretación + sensibilidad) según el tipo de ejercicio
-    5) Se guarda todo en DB y se crea una conversación de chat asociada a este problema
+    5) Se guarda todo en DB (incluida la traza de la doble verificación) y se crea una
+       conversación de chat asociada a este problema
     """
     try:
         classification = classify_and_extract(req.statement)
-    except MissingApiKeyError as exc:
+    except (MissingApiKeyError, DualVerificationError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"Error clasificando con IA: {exc}") from exc
 
     module_type = classification["module_type"]
     params = classification["params"]
+    verification = classification.get("verification")
 
     try:
         solver = get_solver(module_type)
@@ -68,6 +74,8 @@ def solve_problem(req: SolveRequest, session: Session = Depends(get_session)):
         problem.set_sensitivity(sensitivity)
     if ai_analysis:
         problem.set_analysis(ai_analysis)
+    if verification:
+        problem.set_verification(verification)
     session.add(problem)
     session.commit()
     session.refresh(problem)
@@ -86,6 +94,7 @@ def solve_problem(req: SolveRequest, session: Session = Depends(get_session)):
         sensitivity=sensitivity,
         ai_analysis=ai_analysis,
         conversation_id=conversation.id,
+        verification=verification,
     )
 
 

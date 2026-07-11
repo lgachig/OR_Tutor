@@ -16,6 +16,11 @@ class SolveResponse(BaseModel):
     sensitivity: Optional[dict[str, Any]] = None
     ai_analysis: Optional[str] = None
     conversation_id: int
+    # Resultado de la doble verificación de clasificación (Groq + Gemini):
+    # incluye qué grupo eligió cada motor, si coincidieron de entrada,
+    # cuántas rondas de discusión hicieron falta y cómo se resolvió
+    # (acuerdo_inicial | acuerdo_tras_discusion | arbitraje).
+    verification: Optional[dict[str, Any]] = None
 
 
 class SensitivityResponse(BaseModel):

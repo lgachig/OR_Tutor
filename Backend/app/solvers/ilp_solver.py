@@ -52,6 +52,13 @@ def solve_ilp(model: dict[str, Any]) -> dict[str, Any]:
     prob += pulp.lpSum(obj_coef.get(v, 0) * pulp_vars[v] for v in variables)
 
     for cons in model["constraints"]:
+        for v in cons["coefficients"]:
+            if v not in pulp_vars:
+                raise ValueError(
+                    f"La IA usó la variable '{v}' en la restricción "
+                    f"'{cons.get('name', '(sin nombre)')}', pero no está en la lista "
+                    f"de variables del modelo {variables}. Intenta reformular el enunciado."
+                )
         expr = pulp.lpSum(coef * pulp_vars[v] for v, coef in cons["coefficients"].items())
         relation = cons["relation"]
         rhs = cons["rhs"]
