@@ -43,6 +43,33 @@ from app.ai.tools import CLASSIFICATION_TOOLS, TOOL_NAME_TO_MODULE
 
 MAX_DISCUSSION_ROUNDS = 2
 
+def _normalize_coefficients(params: dict) -> dict:
+    """Convierte 'coefficients' (que ahora llega como lista de
+    {'variable': ..., 'value': ...}, formato robusto para function
+    calling) a un dict variable -> valor, que es lo que espera el resto
+    del pipeline (_merge_params, _sanitize_params, los solvers)."""
+
+    def _to_dict(raw):
+        if isinstance(raw, list):
+            out = {}
+            for item in raw:
+                if isinstance(item, dict) and "variable" in item and "value" in item:
+                    out[item["variable"]] = item["value"]
+            return out
+        if isinstance(raw, dict):
+            return raw
+        return {}
+
+    objective = params.get("objective")
+    if isinstance(objective, dict) and "coefficients" in objective:
+        objective["coefficients"] = _to_dict(objective["coefficients"])
+
+    for cons in params.get("constraints") or []:
+        if isinstance(cons, dict) and "coefficients" in cons:
+            cons["coefficients"] = _to_dict(cons["coefficients"])
+
+    return params
+
 SYSTEM_PROMPT = """Eres uno de los dos motores de clasificación de OR Tutor, un tutor de \
 Investigación Operativa. Tu única tarea es leer el enunciado de un ejercicio (en español) y \
 llamar a la tool correcta (submit_lp_model, submit_transport_model, submit_network_model, \
@@ -123,7 +150,7 @@ def _parse_groq_response(response: dict) -> dict:
     return {
         "engine": "groq",
         "module_type": TOOL_NAME_TO_MODULE[tool_name],
-        "params": params,
+        "params": _normalize_coefficients(params),
         "reasoning": text_content.strip() if text_content and text_content.strip() else None,
     }
 
@@ -156,44 +183,83 @@ def _parse_gemini_response(response: dict) -> dict:
     return {
         "engine": "gemini",
         "module_type": TOOL_NAME_TO_MODULE[tool_name],
-        "params": params,
+        "params": _normalize_coefficients(params),
         "reasoning": reasoning,
     }
-
 
 def _call_groq(statement: str, extra_context: str | None = None) -> dict:
     user_content = f"Enunciado del ejercicio:\n\n{statement}"
     if extra_context:
         user_content += f"\n\n{extra_context}"
 
-    response = generate_content(
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-        ],
-        tools=CLASSIFICATION_TOOLS,
-        tool_choice="required",
-        max_tokens=2000,
-    )
-    return _parse_groq_response(response)
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
 
+    last_error = None
+    for attempt in range(2):
+        response = generate_content(
+            messages=messages,
+            tools=CLASSIFICATION_TOOLS,
+            tool_choice="required",
+            max_tokens=4000,
+        )
+        try:
+            return _parse_groq_response(response)
+        except RuntimeError as exc:
+            last_error = exc
+            messages = messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "No llamaste a ninguna tool en tu respuesta anterior (o la respuesta "
+                        "quedó incompleta). Es OBLIGATORIO que llames a una de las tools "
+                        "(submit_lp_model, submit_transport_model, submit_network_model, "
+                        "submit_ilp_model, submit_dp_model o submit_inventory_model). Sé "
+                        "breve en tu justificación de texto (1-2 frases) y luego llama a la "
+                        "tool correspondiente con los parámetros completos."
+                    ),
+                }
+            ]
+    raise last_error
 
 def _call_gemini(statement: str, extra_context: str | None = None) -> dict:
     user_content = f"Enunciado del ejercicio:\n\n{statement}"
     if extra_context:
         user_content += f"\n\n{extra_context}"
 
-    response = generate_content_gemini(
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_content},
-        ],
-        tools=CLASSIFICATION_TOOLS,
-        tool_choice="required",
-        max_tokens=2000,
-    )
-    return _parse_gemini_response(response)
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
 
+    last_error = None
+    for attempt in range(2):  # 1 intento + 1 reintento si no llama a ninguna tool
+        response = generate_content_gemini(
+            messages=messages,
+            tools=CLASSIFICATION_TOOLS,
+            tool_choice="required",
+            max_tokens=4000,
+        )
+        try:
+            return _parse_gemini_response(response)
+        except RuntimeError as exc:
+            last_error = exc
+            messages = messages + [
+                {
+                    "role": "user",
+                    "content": (
+                        "No llamaste a ninguna tool en tu respuesta anterior (o la respuesta "
+                        "quedó incompleta). Es OBLIGATORIO que llames a una de las tools "
+                        "(submit_lp_model, submit_transport_model, submit_network_model, "
+                        "submit_ilp_model, submit_dp_model o submit_inventory_model). Sé "
+                        "breve en tu justificación de texto (1-2 frases) y luego llama a la "
+                        "tool correspondiente con los parámetros completos."
+                    ),
+                }
+            ]
+    raise last_error
 
 def _build_discussion_context(own: dict, other: dict, other_name: str) -> str:
     other_reasoning = other.get("reasoning") or "(no dio justificación explícita)"
@@ -231,8 +297,9 @@ def _arbitrate(statement: str, groq_result: dict, gemini_result: dict) -> dict:
         ],
         tools=CLASSIFICATION_TOOLS,
         tool_choice="required",
-        max_tokens=2000,
+        max_tokens=4000,
     )
+    
     result = _parse_groq_response(response)
     result["engine"] = "arbitro"
     return result
@@ -315,6 +382,18 @@ def _sanitize_params(module_type: str, params: dict) -> dict:
         cons["coefficients"] = {
             v: c for v, c in (cons.get("coefficients") or {}).items() if v in variable_set
         }
+
+    if objective and not any(objective["coefficients"].values()):
+        raise ValueError(
+            "La IA no logró extraer los coeficientes de la función objetivo. "
+            "Intenta reformular el enunciado o vuelve a intentarlo."
+        )
+    for cons in params.get("constraints") or []:
+        if not any(cons["coefficients"].values()):
+            raise ValueError(
+                f"La IA no logró extraer los coeficientes de la restricción "
+                f"'{cons.get('name', '(sin nombre)')}'. Intenta reformular el enunciado."
+            )
 
     return params
 

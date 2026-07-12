@@ -12,10 +12,27 @@ traduce al dialecto exacto que espera la API de Gemini para function
 calling, y con tool_config en modo "ANY" forzamos a que SIEMPRE llame
 una de estas 6 tools, así el "args" de la function call cumple este
 JSON Schema.
+
+NOTA: "coefficients" se pide como ARRAY de {variable, value} en vez de
+un objeto de forma libre (additionalProperties). Los objetos sin
+"properties" fijas son notoriamente poco confiables en function calling
+(tanto Groq/Llama como Gemini a veces los devuelven vacíos {}), mientras
+que un array de objetos con claves fijas ("variable", "value") se llena
+de forma mucho más consistente. La conversión de vuelta a dict se hace
+en app/ai/classifier.py (_normalize_coefficients).
 """
 
 NUM = {"type": "number"}
 STR = {"type": "string"}
+
+COEF_LIST = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {"variable": STR, "value": NUM},
+        "required": ["variable", "value"],
+    },
+}
 
 LP_TOOL = {
     "name": "submit_lp_model",
@@ -34,9 +51,8 @@ LP_TOOL = {
                 "properties": {
                     "sense": {"type": "string", "enum": ["max", "min"]},
                     "coefficients": {
-                        "type": "object",
-                        "description": "Mapa variable -> coeficiente numérico de la función objetivo. OBLIGATORIO: una entrada por cada variable en 'variables', con el número EXACTO del enunciado (ej. {'x1': 3, 'x2': 5}). Nunca lo dejes vacío.",
-                        "additionalProperties": NUM,
+                        **COEF_LIST,
+                        "description": "Un objeto {variable, value} por CADA variable en 'variables', con el coeficiente EXACTO de la función objetivo (ej. [{'variable':'x1','value':3},{'variable':'x2','value':5}]). OBLIGATORIO, nunca lo dejes vacío ni incompleto.",
                     },
                 },
                 "required": ["sense", "coefficients"],
@@ -48,9 +64,8 @@ LP_TOOL = {
                     "properties": {
                         "name": STR,
                         "coefficients": {
-                            "type": "object",
-                            "description": "Mapa variable -> coeficiente numérico de ESTA restricción. Incluye solo las variables que aparecen en ella, con su número exacto (ej. {'x1': 1} si la restricción es x1 <= 4). Nunca lo dejes vacío.",
-                            "additionalProperties": NUM,
+                            **COEF_LIST,
+                            "description": "Un objeto {variable, value} por cada variable que aparece en ESTA restricción, con su coeficiente exacto (ej. [{'variable':'x1','value':1}] si la restricción es x1 <= 4). Nunca lo dejes vacío.",
                         },
                         "relation": {"type": "string", "enum": ["<=", ">=", "="]},
                         "rhs": NUM,
@@ -128,9 +143,8 @@ ILP_TOOL = {
                 "properties": {
                     "sense": {"type": "string", "enum": ["max", "min"]},
                     "coefficients": {
-                        "type": "object",
-                        "description": "Mapa variable -> coeficiente numérico de la función objetivo. OBLIGATORIO: una entrada por cada variable, con el número EXACTO del enunciado. Nunca lo dejes vacío.",
-                        "additionalProperties": NUM,
+                        **COEF_LIST,
+                        "description": "Un objeto {variable, value} por cada variable, con el coeficiente EXACTO del enunciado. OBLIGATORIO, nunca lo dejes vacío.",
                     },
                 },
                 "required": ["sense", "coefficients"],
@@ -142,9 +156,8 @@ ILP_TOOL = {
                     "properties": {
                         "name": STR,
                         "coefficients": {
-                            "type": "object",
-                            "description": "Mapa variable -> coeficiente numérico de ESTA restricción. Nunca lo dejes vacío.",
-                            "additionalProperties": NUM,
+                            **COEF_LIST,
+                            "description": "Un objeto {variable, value} por cada variable que aparece en ESTA restricción. Nunca lo dejes vacío.",
                         },
                         "relation": {"type": "string", "enum": ["<=", ">=", "="]},
                         "rhs": NUM,

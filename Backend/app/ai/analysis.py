@@ -134,12 +134,17 @@ def generate_analysis(
         return "".join(p.get("text", "") for p in parts).strip()
     return ""
 
-
 def generate_academic_sensitivity(
     statement: str,
     solution: dict[str, Any],
     sensitivity: dict[str, Any],
 ) -> str:
+    solution_summary = {
+        k: v
+        for k, v in solution.items()
+        if k not in ("procedures", "procedure", "branch_and_bound", "calculation_steps")
+    }
+
     system = f"""Actúa como un experto en Investigación Operativa y Optimización Lineal.
 
 Tu tarea es elaborar un análisis de sensibilidad completamente en formato de texto, redactado de manera técnica, clara, coherente y estructurada. No utilices tablas, listas, viñetas ni repitas los datos del Solver sin interpretación. El resultado debe ser un análisis interpretativo, como el que aparecería en un informe académico o profesional.
@@ -167,8 +172,8 @@ Requisitos importantes:
 ENUNCIADO ORIGINAL:
 {statement}
 
-SOLUCIÓN ÓPTIMA:
-{json.dumps(solution, ensure_ascii=False, indent=2)}
+SOLUCIÓN ÓPTIMA (resumen):
+{json.dumps(solution_summary, ensure_ascii=False, indent=2)}
 
 REPORTE DE SENSIBILIDAD:
 {json.dumps(sensitivity, ensure_ascii=False, indent=2)}
@@ -190,4 +195,3 @@ REPORTE DE SENSIBILIDAD:
 
     message = choices[0].get("message", {})
     return message.get("content", "").strip()
-
