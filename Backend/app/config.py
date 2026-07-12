@@ -24,7 +24,10 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     
     groq_api_key: str = ""
-    groq_model: str = "llama3-70b-8192"
+    groq_model: str = "llama-3.3-70b-versatile"
+    
+    use_local_ollama: bool = False
+    ollama_model: str = "llama3.1"
 
     database_url: str = "sqlite:///./or_tutor.db"
 

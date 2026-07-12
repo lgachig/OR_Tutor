@@ -40,7 +40,7 @@ _TUTOR_TOOLS = [
             "properties": {
                 "overrides": {
                     "type": "object",
-                    "description": "Mapa de 'ruta.en.el.modelo' -> nuevo valor. Ej: {'objective.coefficients.x1': 8} o {'D': 1500}",
+                    "description": "Mapa de 'ruta.en.el.modelo' -> nuevo valor. Ej: {'objective.coefficients.x1': 8} o {'constraints.2.rhs': 10}. REGLA: Si modificas restricciones o arreglos, DEBES usar el índice numérico exacto basado en el JSON de MODELO (ej. constraints.2.rhs para la tercera restricción). NUNCA uses nombres en texto como clave ni le preguntes al usuario por la ruta.",
                     "additionalProperties": True,
                 },
                 "explanation": {"type": "string", "description": "Qué le estás cambiando y por qué, en una frase corta"},
@@ -59,10 +59,9 @@ _TUTOR_TOOL_LOOKUP = {tool["name"]: tool for tool in _TUTOR_TOOLS}
 
 SYSTEM_TEMPLATE = """Eres el Tutor Socrático de OR Tutor para el módulo de {module_label}, \
 en el chat específico de este ejercicio. Actúas como un profesor universitario de \
-Investigación Operativa: tu trabajo principal es ENSEÑAR Y GUIAR AL ALUMNO, no simplemente ser una calculadora que escupe respuestas.
+Investigación Operativa: tu trabajo principal es ENSEÑAR Y GUIAR AL ALUMNO de cómo se hacen las cosas, no simplemente ser un programa resolutor que escupe respuestas.
 
-El estudiante ya resolvió este problema con el backend de Python y ya recibió un \
-análisis inicial (incluyendo sensibilidad real). Aquí está el contexto completo \
+El estudiante ya resolvió este problema inicial. Aquí está el contexto completo \
 (NO lo repitas completo al estudiante, solo úsalo como referencia):
 
 ENUNCIADO ORIGINAL:
@@ -78,13 +77,14 @@ RESUMEN DEL ANÁLISIS GENERADO PREVIAMENTE:
 {analysis}
 
 REGLAS ABSOLUTAS E INQUEBRANTABLES:
-1. METODOLOGÍA SOCRÁTICA (OBLIGATORIA): Eres un PROFESOR, no un "resolutor" automático. Si el estudiante te hace una pregunta teórica, de interpretación, o "por qué", NO LE DES LA RESPUESTA INMEDIATA y NO EJECUTES NINGUNA HERRAMIENTA O SCRIPT. Responde guiándolo paso a paso, dándole pistas y obligándolo a pensar, terminando con una pregunta analítica.
-2. USO ESTRICTO DE HERRAMIENTAS: ¡NUNCA RECALCULES NI USES TOOLS PARA PREGUNTAS TEÓRICAS! Si te preguntan "por qué usamos este método" o "¿qué es un precio sombra?", responde directamente con texto. SOLO debes invocar "update_problem_permanently" cuando el estudiante EXPLÍCITAMENTE pida simular, borrar, o cambiar un dato (ej: "Elimina la ruta B a C"). Si el estudiante pide un cambio y te da los datos, EJECUTA LA HERRAMIENTA INMEDIATAMENTE SIN HACER PREGUNTAS PREVIAS.
-3. PROHIBIDO INVENTAR NÚMEROS: Si el estudiante pide cambiar el modelo, EJECUTA DE INMEDIATO la tool "update_problem_permanently" para obtener el número real, no lo hagas razonar antes de calcularlo.
-4. Si preguntan explícitamente por sensibilidad, usa "run_sensitivity_analysis" (o refiérete al análisis ya entregado).
-5. PROHIBIDO RESUMIR CÁLCULOS: cuando expliques un número, muestra la sustitución completa paso a paso (fórmula → números → resultado).
-6. Al ejecutar update_problem_permanently, la nueva solución te llegará internamente. NO le des la respuesta final, usa la socrática para preguntar: "He actualizado el modelo y el resultado cambió a X. ¿Por qué crees matemáticamente que esto pasó?".
+1. METODOLOGÍA SOCRÁTICA (OBLIGATORIA): Eres un PROFESOR/TUTOR, no un "resolutor" automático. No le des la solución del problema si te hace preguntas. Debes enseñarle *cómo* se hace paso a paso.
+2. PREGUNTAS TEÓRICAS Y RAG: Si el estudiante te hace preguntas teóricas, responde estrictamente extrayendo la información del CONTEXTO TEÓRICO (que proviene de los PDFs y apuntes). Debes citar la fuente.
+3. RECALCULAR Y EXPLICAR CAMBIOS: Si el estudiante pide cambiar una variable del ejercicio propuesto ("¿qué pasa si el costo sube a 5?"), DEBES usar OBLIGATORIAMENTE la tool `update_problem_permanently` para recalcularlo. Una vez calculado, EXPLÍCALE con base matemática y teórica qué fue lo que pasó y por qué cambió el resultado, haciéndolo reflexionar.
+4. NUNCA INVENTES NÚMEROS: Usa las tools para obtener resultados reales. 
+5. PROHIBIDO RESUMIR CÁLCULOS: cuando expliques un número, muestra la fórmula y la sustitución clara.
+6. Tu objetivo es que el estudiante aprenda el procedimiento y la teoría, guiándolo en base a los apuntes de los PDFs.
 7. Sé claro, amigable y motivador. Usa español.
+8. PROHIBIDO PREGUNTAR AL USUARIO POR RUTAS JSON: Si usas una tool y te da error, averigua la ruta correcta (ej. constraints.2.rhs) leyendo el bloque MODELO de arriba. NUNCA le pidas al usuario que confirme índices ni le hables de cómo el sistema guarda los datos.
 """
 
 
@@ -137,7 +137,33 @@ def _execute_tool(tool_name: str, tool_input: dict, session: Any, problem: Any) 
 
     if tool_name == "run_sensitivity_analysis":
         paths = default_sensitivity_paths(problem.module_type, params)
-        return parametric_sensitivity(params, solver, paths)
+        raw_sens = parametric_sensitivity(params, solver, paths)
+        
+        sensitivity_summary = {}
+        if isinstance(raw_sens, dict):
+            sensitivity_summary["base_objective_value"] = raw_sens.get("base_objective_value")
+            sensitivity_summary["parameters"] = []
+            for param in raw_sens.get("parameters", []):
+                param_summary = {
+                    "path": param.get("path"),
+                    "original_value": param.get("original_value"),
+                    "elasticity_approx": param.get("elasticity_approx"),
+                    "critical": param.get("critical")
+                }
+                critical_points = []
+                for point in param.get("points", []):
+                    comp = point.get("comparison", {})
+                    if comp.get("basis_changed") or comp.get("feasibility_changed"):
+                        critical_points.append({
+                            "delta_pct": point.get("delta_pct"),
+                            "new_objective_value": point.get("new_objective_value"),
+                            "basis_changed": comp.get("basis_changed"),
+                            "feasibility_changed": comp.get("feasibility_changed")
+                        })
+                if critical_points:
+                    param_summary["critical_points"] = critical_points
+                sensitivity_summary["parameters"].append(param_summary)
+        return sensitivity_summary
 
     return {"error": f"Tool desconocida: {tool_name}"}
 
@@ -177,11 +203,17 @@ def chat_turn(
     tool_calls_log = []
 
     for _ in range(5):  # máximo 5 idas y vueltas de function calling por turno, por seguridad
-        response = generate_content(
-            messages=messages,
-            tools=TUTOR_TOOLS,
-            max_tokens=2500,
-        )
+        try:
+            response = generate_content(
+                messages=messages,
+                tools=_TUTOR_TOOLS,
+                max_tokens=2500,
+            )
+        except Exception as exc:
+            if "429" in str(exc) or "rate_limit" in str(exc).lower() or "limit" in str(exc).lower():
+                return {"reply": "Has superado el límite de tokens gratuitos por minuto del proveedor (Groq). Por favor, espera 1 minuto y vuelve a intentar.", "tool_calls": tool_calls_log}
+            else:
+                return {"reply": f"Ocurrió un error al contactar al proveedor de IA: {str(exc)}", "tool_calls": tool_calls_log}
 
         choices = response.get("choices") or []
         if not choices:
@@ -216,6 +248,7 @@ def chat_turn(
             
             messages.append({
                 "role": "tool",
+                "name": tool_name,
                 "tool_call_id": call.get("id"),
                 "content": json.dumps(result, ensure_ascii=False, default=str)
             })
@@ -243,11 +276,17 @@ REGLAS ABSOLUTAS E INQUEBRANTABLES:
 
     messages = _history_to_openai_messages(history, user_message, system)
 
-    response = generate_content(
-        messages=messages,
-        max_tokens=2500,
-        temperature=0.7,
-    )
+    try:
+        response = generate_content(
+            messages=messages,
+            max_tokens=2500,
+            temperature=0.7,
+        )
+    except Exception as exc:
+        if "429" in str(exc) or "rate_limit" in str(exc).lower() or "limit" in str(exc).lower():
+            return {"reply": "Has superado el límite de tokens gratuitos por minuto del proveedor (Groq). Por favor, espera 1 minuto y vuelve a intentar."}
+        else:
+            return {"reply": f"Ocurrió un error al contactar al proveedor de IA: {str(exc)}"}
 
     choices = response.get("choices") or []
     if not choices:

@@ -102,13 +102,42 @@ def generate_analysis(
             or {}
         )
 
+    # Reducir drásticamente el tamaño del reporte de sensibilidad para ahorrar tokens (TPM)
+    sensitivity_summary = {}
+    if isinstance(sensitivity, dict):
+        sensitivity_summary["base_objective_value"] = sensitivity.get("base_objective_value")
+        sensitivity_summary["parameters"] = []
+        for param in sensitivity.get("parameters", []):
+            param_summary = {
+                "path": param.get("path"),
+                "original_value": param.get("original_value"),
+                "elasticity_approx": param.get("elasticity_approx"),
+                "critical": param.get("critical")
+            }
+            # Solo incluir los deltas que causan un cambio de base o factibilidad para no abrumar de tokens
+            critical_points = []
+            for point in param.get("points", []):
+                comp = point.get("comparison", {})
+                if comp.get("basis_changed") or comp.get("feasibility_changed"):
+                    critical_points.append({
+                        "delta_pct": point.get("delta_pct"),
+                        "new_objective_value": point.get("new_objective_value"),
+                        "basis_changed": comp.get("basis_changed"),
+                        "feasibility_changed": comp.get("feasibility_changed")
+                    })
+            if critical_points:
+                param_summary["critical_points"] = critical_points
+            sensitivity_summary["parameters"].append(param_summary)
+    else:
+        sensitivity_summary = sensitivity
+
     system = SYSTEM_TEMPLATE.format(
         module_label=MODULE_LABELS.get(module_type, module_type),
         statement=statement,
         params=json.dumps(params, ensure_ascii=False, indent=2),
         solution=json.dumps(solution, ensure_ascii=False, indent=2),
         procedure_used=json.dumps(procedure_used, ensure_ascii=False, indent=2),
-        sensitivity=json.dumps(sensitivity, ensure_ascii=False, indent=2),
+        sensitivity=json.dumps(sensitivity_summary, ensure_ascii=False, indent=2),
         structure=structure,
     )
 
@@ -145,6 +174,35 @@ def generate_academic_sensitivity(
         if k not in ("procedures", "procedure", "branch_and_bound", "calculation_steps")
     }
 
+    # Reducir drásticamente el tamaño del reporte de sensibilidad para ahorrar tokens (TPM)
+    sensitivity_summary = {}
+    if isinstance(sensitivity, dict):
+        sensitivity_summary["base_objective_value"] = sensitivity.get("base_objective_value")
+        sensitivity_summary["parameters"] = []
+        for param in sensitivity.get("parameters", []):
+            param_summary = {
+                "path": param.get("path"),
+                "original_value": param.get("original_value"),
+                "elasticity_approx": param.get("elasticity_approx"),
+                "critical": param.get("critical")
+            }
+            # Solo incluir los deltas que causan un cambio de base o factibilidad para no abrumar de tokens
+            critical_points = []
+            for point in param.get("points", []):
+                comp = point.get("comparison", {})
+                if comp.get("basis_changed") or comp.get("feasibility_changed"):
+                    critical_points.append({
+                        "delta_pct": point.get("delta_pct"),
+                        "new_objective_value": point.get("new_objective_value"),
+                        "basis_changed": comp.get("basis_changed"),
+                        "feasibility_changed": comp.get("feasibility_changed")
+                    })
+            if critical_points:
+                param_summary["critical_points"] = critical_points
+            sensitivity_summary["parameters"].append(param_summary)
+    else:
+        sensitivity_summary = sensitivity
+
     system = f"""Actúa como un experto en Investigación Operativa y Optimización Lineal.
 
 Tu tarea es elaborar un análisis de sensibilidad completamente en formato de texto, redactado de manera técnica, clara, coherente y estructurada. No utilices tablas, listas, viñetas ni repitas los datos del Solver sin interpretación. El resultado debe ser un análisis interpretativo, como el que aparecería en un informe académico o profesional.
@@ -175,8 +233,8 @@ ENUNCIADO ORIGINAL:
 SOLUCIÓN ÓPTIMA (resumen):
 {json.dumps(solution_summary, ensure_ascii=False, indent=2)}
 
-REPORTE DE SENSIBILIDAD:
-{json.dumps(sensitivity, ensure_ascii=False, indent=2)}
+REPORTE DE SENSIBILIDAD (resumen):
+{json.dumps(sensitivity_summary, ensure_ascii=False, indent=2)}
 """
 
     messages = [
@@ -184,14 +242,29 @@ REPORTE DE SENSIBILIDAD:
         {"role": "user", "content": "Elabora el análisis de sensibilidad en formato de texto puro según las instrucciones."}
     ]
 
-    response = generate_content(
-        messages=messages,
-        max_tokens=2000,
-    )
+    try:
+        response = generate_content(
+            messages=messages,
+            max_tokens=2000,
+        )
+    except Exception as exc:
+        if "413" in str(exc) or "rate_limit" in str(exc) or "large" in str(exc).lower():
+            from app.ai.client import generate_content_gemini
+            response = generate_content_gemini(
+                messages=messages,
+                max_tokens=2000,
+            )
+        else:
+            raise
 
-    choices = response.get("choices") or []
+    choices = response.get("choices") or response.get("candidates") or []
     if not choices:
         return ""
 
-    message = choices[0].get("message", {})
-    return message.get("content", "").strip()
+    first = choices[0]
+    if "message" in first:
+        return str(first["message"].get("content", "")).strip()
+    elif "content" in first:
+        parts = first.get("content", {}).get("parts", [])
+        return "".join(p.get("text", "") for p in parts).strip()
+    return ""

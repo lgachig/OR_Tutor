@@ -60,9 +60,9 @@ def has_dual_verification_configured() -> bool:
     return has_ai_configured() and has_gemini_configured()
 
 
-def _do_request(api_key: str, payload: dict, use_model: str) -> dict:
+def _do_request(api_key: str, payload: dict, use_model: str, base_url: str = GROQ_BASE_URL) -> dict:
     request = Request(
-        f"{GROQ_BASE_URL}/chat/completions",
+        f"{base_url}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -76,15 +76,64 @@ def _do_request(api_key: str, payload: dict, use_model: str) -> dict:
             result = json.loads(response.read().decode("utf-8"))
             usage = result.get("usage", {})
             if usage:
-                print(f"📊 [Groq API] Tokens consumidos - Prompt: {usage.get('prompt_tokens', 0)} | Respuesta: {usage.get('completion_tokens', 0)} | TOTAL: {usage.get('total_tokens', 0)}")
+                print(f"📊 [API] Tokens consumidos - Prompt: {usage.get('prompt_tokens', 0)} | Respuesta: {usage.get('completion_tokens', 0)} | TOTAL: {usage.get('total_tokens', 0)}")
             return result
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise LLMAPIError(f"Groq devolvió HTTP {exc.code}: {detail}") from exc
+        raise LLMAPIError(f"El proveedor devolvió HTTP {exc.code}: {detail}") from exc
     except URLError as exc:
-        raise LLMAPIError(f"No se pudo contactar a Groq: {exc}") from exc
+        raise LLMAPIError(f"No se pudo contactar al proveedor de IA: {exc}") from exc
     except (json.JSONDecodeError, TimeoutError, OSError) as exc:
-        raise LLMAPIError(f"Respuesta inesperada de Groq: {exc}") from exc
+        raise LLMAPIError(f"Respuesta inesperada del proveedor: {exc}") from exc
+
+
+def _generate_content_gemini_openai_adapter(
+    *,
+    messages: list[dict],
+    tools: list[dict] | None = None,
+    tool_choice: str | None = None,
+    temperature: float = 0.2,
+    max_tokens: int = 2000,
+) -> dict:
+    response = generate_content_gemini(
+        messages=messages,
+        tools=tools,
+        tool_choice=tool_choice,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    
+    choices = []
+    candidates = response.get("candidates", [])
+    if candidates:
+        first = candidates[0]
+        parts = first.get("content", {}).get("parts", [])
+        
+        text_parts = []
+        tool_calls = []
+        for i, part in enumerate(parts):
+            if "text" in part:
+                text_parts.append(part["text"])
+            elif "functionCall" in part:
+                fc = part["functionCall"]
+                tool_calls.append({
+                    "id": f"call_{i}",
+                    "type": "function",
+                    "function": {
+                        "name": fc.get("name", ""),
+                        "arguments": json.dumps(fc.get("args", {}))
+                    }
+                })
+                
+        message = {}
+        if text_parts:
+            message["content"] = "".join(text_parts)
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+            
+        choices.append({"message": message})
+        
+    return {"choices": choices}
 
 
 def generate_content(
@@ -97,11 +146,17 @@ def generate_content(
     max_tokens: int = 2000,
 ) -> dict:
     from app.config import settings
-
-    use_model = model or settings.groq_model
-    api_key = settings.groq_api_key
-    if not api_key:
-        raise MissingApiKeyError("GROQ_API_KEY no configurada. Obtenla en console.groq.com")
+    
+    if settings.use_local_ollama:
+        use_model = model or settings.ollama_model
+        api_key = "ollama"
+        base_url = "http://localhost:11434/v1"
+    else:
+        use_model = model or settings.groq_model
+        api_key = settings.groq_api_key
+        base_url = GROQ_BASE_URL
+        if not api_key:
+            raise MissingApiKeyError("GROQ_API_KEY no configurada. Obtenla en console.groq.com")
 
     payload: dict = {
         "model": use_model,
@@ -115,25 +170,72 @@ def generate_content(
     if tool_choice:
         payload["tool_choice"] = tool_choice
 
-    return _do_request(api_key, payload, use_model)
+    try:
+        return _do_request(api_key, payload, use_model, base_url=base_url)
+    except Exception as exc:
+        if "429" in str(exc) or "rate_limit" in str(exc).lower() or "limit" in str(exc).lower() or "413" in str(exc):
+            print("⚠️ [Fallback] Límite de Groq alcanzado. Usando Gemini de forma transparente.")
+            return _generate_content_gemini_openai_adapter(
+                messages=messages,
+                tools=tools,
+                tool_choice="required" if tool_choice else None,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        raise
 
 
 def _messages_to_gemini_payload(messages: list[dict]) -> tuple[dict | None, list[dict]]:
-    """Convierte los `messages` en formato OpenAI (role/content) que ya usa
-    todo app/ai/ al formato que espera generateContent: un
-    `systemInstruction` separado más una lista de `contents` con role
-    "user"/"model" (Gemini no tiene role "system" dentro de contents)."""
+    """Convierte los `messages` en formato OpenAI (role/content/tool_calls) al formato
+    que espera generateContent de Gemini, soportando function calling."""
     system_instruction = None
     contents: list[dict] = []
+    
     for message in messages:
         role = message.get("role")
-        content = message.get("content", "")
+        content = message.get("content", "") or ""
+        
         if role == "system":
             system_instruction = {"parts": [{"text": content}]}
         elif role == "assistant":
-            contents.append({"role": "model", "parts": [{"text": content}]})
+            parts = []
+            if content:
+                parts.append({"text": content})
+            if "tool_calls" in message:
+                for tc in message["tool_calls"]:
+                    fc = tc.get("function", {})
+                    try:
+                        args = json.loads(fc.get("arguments", "{}"))
+                    except json.JSONDecodeError:
+                        args = {}
+                    parts.append({
+                        "functionCall": {
+                            "name": fc.get("name", ""),
+                            "args": args
+                        }
+                    })
+            if not parts:
+                parts.append({"text": " "}) # Evitar error de API por parts vacío
+            contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            # Formato de respuesta de tool
+            try:
+                resp_json = json.loads(content)
+            except json.JSONDecodeError:
+                resp_json = {"result": content}
+                
+            contents.append({
+                "role": "user",
+                "parts": [{
+                    "functionResponse": {
+                        "name": message.get("name", "unknown_tool"),
+                        "response": resp_json
+                    }
+                }]
+            })
         else:
-            contents.append({"role": "user", "parts": [{"text": content}]})
+            contents.append({"role": "user", "parts": [{"text": content or " "}]})
+            
     return system_instruction, contents
 
 
@@ -275,3 +377,13 @@ def _do_batch_embed(api_key: str, payload: dict) -> dict:
         raise GeminiAPIError(f"No se pudo contactar a Gemini: {exc}") from exc
     except (json.JSONDecodeError, TimeoutError, OSError) as exc:
         raise GeminiAPIError(f"Respuesta inesperada de Gemini: {exc}") from exc
+
+try:
+    from chromadb import Documents, EmbeddingFunction, Embeddings
+    class GeminiEmbeddingFunction(EmbeddingFunction):
+        def __call__(self, input: Documents) -> Embeddings:
+            return get_embeddings(list(input))
+except ImportError:
+    class GeminiEmbeddingFunction:
+        pass
+

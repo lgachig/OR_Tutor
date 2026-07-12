@@ -20,8 +20,16 @@ def retrieve_context(query: str, top_k: int = 4) -> str:
         return ""
 
     try:
-        chroma_client = chromadb.PersistentClient(path=db_dir)
-        collection = chroma_client.get_collection(name="tutor_knowledge_v2")
+        from chromadb.config import Settings
+        chroma_client = chromadb.PersistentClient(
+            path=db_dir,
+            settings=Settings(anonymized_telemetry=False)
+        )
+        from app.ai.client import GeminiEmbeddingFunction
+        collection = chroma_client.get_collection(
+            name="tutor_knowledge_v2",
+            embedding_function=GeminiEmbeddingFunction()
+        )
         
         results = collection.query(
             query_texts=[query],

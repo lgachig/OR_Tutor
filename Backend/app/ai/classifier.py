@@ -37,7 +37,7 @@ from app.ai.client import (
     MissingApiKeyError,
     generate_content,
     generate_content_gemini,
-    has_dual_verification_configured,
+    has_gemini_configured,
 )
 from app.ai.tools import CLASSIFICATION_TOOLS, TOOL_NAME_TO_MODULE
 
@@ -162,6 +162,11 @@ def _parse_gemini_response(response: dict) -> dict:
         raise RuntimeError(f"Gemini no devolvió ninguna respuesta ({feedback}). Intenta reformular el enunciado.")
 
     parts = candidates[0].get("content", {}).get("parts", [])
+    try:
+        with open(r"C:\Users\jjcha\Desktop\OR TUTOR\Backend\gemini_debug_response.json", "w", encoding="utf-8") as f:
+            json.dump(response, f, indent=2)
+    except:
+        pass
     function_call = None
     text_chunks = []
     for part in parts:
@@ -203,7 +208,7 @@ def _call_groq(statement: str, extra_context: str | None = None) -> dict:
             messages=messages,
             tools=CLASSIFICATION_TOOLS,
             tool_choice="required",
-            max_tokens=4000,
+            max_tokens=1000,
         )
         try:
             return _parse_groq_response(response)
@@ -235,12 +240,12 @@ def _call_gemini(statement: str, extra_context: str | None = None) -> dict:
     ]
 
     last_error = None
-    for attempt in range(2):  # 1 intento + 1 reintento si no llama a ninguna tool
+    for attempt in range(3):  # 1 intento + 2 reintentos si no llama a ninguna tool
         response = generate_content_gemini(
             messages=messages,
             tools=CLASSIFICATION_TOOLS,
             tool_choice="required",
-            max_tokens=4000,
+            max_tokens=1000,
         )
         try:
             return _parse_gemini_response(response)
@@ -297,7 +302,7 @@ def _arbitrate(statement: str, groq_result: dict, gemini_result: dict) -> dict:
         ],
         tools=CLASSIFICATION_TOOLS,
         tool_choice="required",
-        max_tokens=4000,
+        max_tokens=1000,
     )
     
     result = _parse_groq_response(response)
@@ -399,65 +404,20 @@ def _sanitize_params(module_type: str, params: dict) -> dict:
 
 
 def classify_and_extract(statement: str) -> dict:
-    if not has_dual_verification_configured():
-        raise DualVerificationError(
-            "La doble verificación de clasificación necesita AMBOS proveedores "
-            "configurados: GROQ_API_KEY y GEMINI_API_KEY (o GEMINI_API_KEYS). "
-            "Revisa tu archivo .env."
-        )
-
     try:
-        groq_result = _call_groq(statement)
-        gemini_result = _call_gemini(statement)
-    except MissingApiKeyError:
-        raise
+        final = _call_groq(statement)
     except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"Error en la primera pasada de clasificación: {exc}") from exc
-
-    rounds_used = 0
-    while groq_result["module_type"] != gemini_result["module_type"] and rounds_used < MAX_DISCUSSION_ROUNDS:
-        rounds_used += 1
-        groq_context = _build_discussion_context(groq_result, gemini_result, "Gemini")
-        gemini_context = _build_discussion_context(gemini_result, groq_result, "Groq/Llama")
-        try:
-            groq_result = _call_groq(statement, extra_context=groq_context)
-            gemini_result = _call_gemini(statement, extra_context=gemini_context)
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"Error durante la ronda de discusión #{rounds_used}: {exc}") from exc
-
-    agreement = groq_result["module_type"] == gemini_result["module_type"]
-
-    if agreement:
-        # Ambos coinciden en el grupo: FUSIONAMOS los parámetros campo por
-        # campo (no elegimos un solo motor "ganador"). Esto evita perder
-        # datos cuando uno de los dos trae un mapa de forma libre vacío
-        # (objective.coefficients, var_labels, var_types) mientras el otro
-        # sí lo llenó — antes esto causaba filas vacías en la tabla de
-        # parámetros extraídos aunque el enunciado sí traía esos datos.
-        merged_params = _merge_params(gemini_result.get("params", {}), groq_result.get("params", {}))
-        final = {
-            "engine": "groq+gemini",
-            "module_type": gemini_result["module_type"],
-            "params": merged_params,
-            "reasoning": gemini_result.get("reasoning") or groq_result.get("reasoning"),
-        }
-        resolution_method = "acuerdo_inicial" if rounds_used == 0 else "acuerdo_tras_discusion"
-    else:
-        try:
-            final = _arbitrate(statement, groq_result, gemini_result)
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"Error en el arbitraje final de clasificación: {exc}") from exc
-        resolution_method = "arbitraje"
+        raise RuntimeError(f"Error en la clasificación: {exc}") from exc
 
     verification = {
-        "groq_module_type": groq_result["module_type"],
-        "groq_reasoning": groq_result.get("reasoning"),
-        "gemini_module_type": gemini_result["module_type"],
-        "gemini_reasoning": gemini_result.get("reasoning"),
+        "groq_module_type": final["module_type"],
+        "groq_reasoning": final.get("reasoning"),
+        "gemini_module_type": None,
+        "gemini_reasoning": None,
         "final_module_type": final["module_type"],
-        "agreement": agreement,
-        "discussion_rounds": rounds_used,
-        "resolution_method": resolution_method,
+        "agreement": True,
+        "discussion_rounds": 0,
+        "resolution_method": "solo_groq",
     }
 
     assumptions_note = final.get("reasoning")

@@ -24,8 +24,23 @@ def build_rag():
     all_files = pdf_files + txt_files
     print(f"Archivos encontrados: {len(all_files)}")
 
-    chroma_client = chromadb.PersistentClient(path=db_dir)
-    collection = chroma_client.get_or_create_collection(name="tutor_knowledge_v2")
+    from chromadb.config import Settings
+    chroma_client = chromadb.PersistentClient(
+        path=db_dir,
+        settings=Settings(anonymized_telemetry=False)
+    )
+    from app.ai.client import GeminiEmbeddingFunction
+    
+    # Delete old collection to prevent dimensionality mismatch (384 vs 3072)
+    try:
+        chroma_client.delete_collection("tutor_knowledge_v2")
+    except Exception:
+        pass
+
+    collection = chroma_client.create_collection(
+        name="tutor_knowledge_v2",
+        embedding_function=GeminiEmbeddingFunction()
+    )
 
     docs = []
     metadatas = []
@@ -71,6 +86,7 @@ def build_rag():
         return
 
     # Insertar en lotes (batch) para no saturar memoria
+    import time
     batch_size = 50
     for i in range(0, len(docs), batch_size):
         batch_docs = docs[i : i + batch_size]
@@ -84,6 +100,8 @@ def build_rag():
                 metadatas=batch_metadatas,
                 ids=batch_ids
             )
+            time.sleep(3) # Respetar rate limits de Gemini (15 RPM en free tier)
+
         except Exception as e:
             print(f"Error insertando en Chroma: {e}")
 
