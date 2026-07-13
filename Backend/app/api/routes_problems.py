@@ -53,19 +53,10 @@ def solve_problem(req: SolveRequest, session: Session = Depends(get_session)):
     except Exception:  # noqa: BLE001
         sensitivity = None
 
-    # La IA redacta el análisis estructurado a partir de la solución y sensibilidad REALES
-    try:
-        ai_analysis = generate_analysis(
-            statement=req.statement,
-            module_type=module_type,
-            params=params,
-            solution=solution,
-            sensitivity=sensitivity or {},
-        )
-    except MissingApiKeyError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Exception:  # noqa: BLE001
-        ai_analysis = None  # el problema ya quedó resuelto/guardado aunque el análisis falle
+    # SKIP AI analysis to avoid long waits - the solution is already computed by Python
+    # The student can ask questions about the analysis in the interactive chat
+    ai_analysis = None
+    print("[SOLVE] Analisis de IA omitido para velocidad. Disponible via chat.")
 
     problem = Problem(statement=req.statement, module_type=module_type)
     problem.set_params(params)

@@ -31,9 +31,10 @@ def retrieve_context(query: str, top_k: int = 4) -> str:
             embedding_function=GeminiEmbeddingFunction()
         )
         
+        # Consultar el doble para poder filtrar por diversidad
         results = collection.query(
             query_texts=[query],
-            n_results=top_k
+            n_results=top_k * 2
         )
         
         documents = results.get("documents", [[]])[0]
@@ -43,10 +44,28 @@ def retrieve_context(query: str, top_k: int = 4) -> str:
             return ""
             
         context_parts = []
+        seen_sources = set()
+        
+        # Primero, intentar tomar al menos un fragmento de diferentes fuentes
         for doc, meta in zip(documents, metadatas):
             source = meta.get("source", "Desconocido")
-            page = meta.get("page", "?")
-            context_parts.append(f"[Fuente: {source} - Página {page}]\n{doc.strip()}")
+            if source not in seen_sources:
+                page = meta.get("page", "?")
+                context_parts.append(f"[Fuente: {source} - Página {page}]\n{doc.strip()}")
+                seen_sources.add(source)
+            if len(context_parts) >= top_k:
+                break
+                
+        # Si aún no llegamos a top_k, rellenar con los restantes sin importar la fuente
+        if len(context_parts) < top_k:
+            for doc, meta in zip(documents, metadatas):
+                source = meta.get("source", "Desconocido")
+                page = meta.get("page", "?")
+                part = f"[Fuente: {source} - Página {page}]\n{doc.strip()}"
+                if part not in context_parts:
+                    context_parts.append(part)
+                if len(context_parts) >= top_k:
+                    break
             
         return "\n\n".join(context_parts)
     except Exception as e:

@@ -32,6 +32,7 @@ que los modelos hacen del enunciado que el usuario envía.
 from __future__ import annotations
 
 import json
+import re
 
 from app.ai.client import (
     MissingApiKeyError,
@@ -99,6 +100,14 @@ las descripciones legibles en var_labels, tomadas del enunciado.
 - Los nombres de orígenes/destinos/nodos/etapas deben reflejar los del enunciado \
 cuando estén disponibles (por ejemplo "Fábrica 1" en vez de "O1"), si el enunciado \
 los nombra explícitamente.
+
+FORMATO ALTERNATIVO (solo si NO puedes usar function calling / tools):
+Si tu sistema no soporta llamar a tools, responde EXCLUSIVAMENTE con un bloque JSON \
+envuelto en ```json ... ``` con esta estructura exacta:
+```json
+{"tool_name": "submit_lp_model", "reasoning": "breve justificación", "params": { ... }}
+```
+Donde tool_name es una de las 6 tools y params contiene los mismos campos que esa tool espera.
 """
 
 ARBITRATOR_SYSTEM_PROMPT = """Eres el ÁRBITRO FINAL de clasificación de OR Tutor. Dos \
@@ -125,6 +134,60 @@ class DualVerificationError(RuntimeError):
     motores (Groq + Gemini) que exige la doble verificación."""
 
 
+def _extract_from_text(text: str) -> dict | None:
+    """Intenta extraer una clasificación JSON del texto de respuesta.
+    Esto funciona como fallback cuando el modelo (ej. Ollama/qwen2.5)
+    no soporta function calling y responde con texto plano que contiene JSON.
+    
+    Busca un bloque ```json ... ``` o un objeto JSON suelto que contenga
+    'tool_name' y 'params'."""
+    if not text or not text.strip():
+        return None
+
+    # 1. Buscar bloque ```json ... ```
+    json_block = re.search(r'```(?:json)?\s*\n?(.+?)\n?```', text, re.DOTALL)
+    if json_block:
+        try:
+            data = json.loads(json_block.group(1).strip())
+            return _validate_text_json(data)
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+    # 2. Buscar cualquier objeto JSON grande en el texto (entre { y })
+    json_objects = re.findall(r'(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})', text, re.DOTALL)
+    for candidate in json_objects:
+        try:
+            data = json.loads(candidate)
+            result = _validate_text_json(data)
+            if result:
+                return result
+        except (json.JSONDecodeError, ValueError):
+            continue
+
+    return None
+
+
+def _validate_text_json(data: dict) -> dict | None:
+    """Valida que un dict extraído del texto tenga la estructura esperada:
+    tool_name + params, y devuelve el resultado en el formato unificado."""
+    if not isinstance(data, dict):
+        return None
+
+    tool_name = data.get("tool_name") or data.get("function") or data.get("name")
+    if not tool_name or tool_name not in TOOL_NAME_TO_MODULE:
+        return None
+
+    params = data.get("params") or data.get("parameters") or data.get("arguments") or {}
+    reasoning = data.get("reasoning") or data.get("justification") or data.get("explanation")
+
+    return {
+        "engine": "text_json_fallback",
+        "module_type": TOOL_NAME_TO_MODULE[tool_name],
+        "params": _normalize_coefficients(params),
+        "reasoning": reasoning,
+    }
+
+
 def _parse_groq_response(response: dict) -> dict:
     choices = response.get("choices") or []
     if not choices:
@@ -134,25 +197,37 @@ def _parse_groq_response(response: dict) -> dict:
     tool_calls = message.get("tool_calls", [])
     text_content = message.get("content", "")
 
-    if not tool_calls:
-        raise RuntimeError("Groq no devolvió una clasificación estructurada. Intenta reformular el enunciado.")
+    # Ruta principal: function calling nativo
+    if tool_calls:
+        function_call = tool_calls[0].get("function", {})
+        tool_name = function_call.get("name")
+        if tool_name not in TOOL_NAME_TO_MODULE:
+            raise RuntimeError(f"Groq llamó a una función desconocida: {tool_name}")
 
-    function_call = tool_calls[0].get("function", {})
-    tool_name = function_call.get("name")
-    if tool_name not in TOOL_NAME_TO_MODULE:
-        raise RuntimeError(f"Groq llamó a una función desconocida: {tool_name}")
+        try:
+            params = json.loads(function_call.get("arguments", "{}"))
+        except json.JSONDecodeError:
+            params = {}
 
-    try:
-        params = json.loads(function_call.get("arguments", "{}"))
-    except json.JSONDecodeError:
-        params = {}
+        return {
+            "engine": "groq",
+            "module_type": TOOL_NAME_TO_MODULE[tool_name],
+            "params": _normalize_coefficients(params),
+            "reasoning": text_content.strip() if text_content and text_content.strip() else None,
+        }
 
-    return {
-        "engine": "groq",
-        "module_type": TOOL_NAME_TO_MODULE[tool_name],
-        "params": _normalize_coefficients(params),
-        "reasoning": text_content.strip() if text_content and text_content.strip() else None,
-    }
+    # Ruta fallback: el modelo respondió con texto (ej. Ollama sin function calling)
+    # Intentar extraer JSON del texto
+    print(f"[CLASSIFY] Sin tool_calls en respuesta. Intentando extraer JSON del texto...")
+    extracted = _extract_from_text(text_content)
+    if extracted:
+        print(f"[CLASSIFY] JSON extraido del texto exitosamente -> {extracted['module_type']}")
+        return extracted
+
+    raise RuntimeError(
+        "El modelo no devolvió una clasificación estructurada (ni tool_calls ni JSON en texto). "
+        "Intenta reformular el enunciado."
+    )
 
 
 def _parse_gemini_response(response: dict) -> dict:
@@ -207,7 +282,7 @@ def _call_groq(statement: str, extra_context: str | None = None) -> dict:
         response = generate_content(
             messages=messages,
             tools=CLASSIFICATION_TOOLS,
-            tool_choice="required",
+            tool_choice="auto",
             max_tokens=1000,
         )
         try:
@@ -219,11 +294,16 @@ def _call_groq(statement: str, extra_context: str | None = None) -> dict:
                     "role": "user",
                     "content": (
                         "No llamaste a ninguna tool en tu respuesta anterior (o la respuesta "
-                        "quedó incompleta). Es OBLIGATORIO que llames a una de las tools "
+                        "quedó incompleta). Es OBLIGATORIO que clasifiques el problema. "
+                        "Si puedes usar tools, llama a una de las 6 tools "
                         "(submit_lp_model, submit_transport_model, submit_network_model, "
-                        "submit_ilp_model, submit_dp_model o submit_inventory_model). Sé "
-                        "breve en tu justificación de texto (1-2 frases) y luego llama a la "
-                        "tool correspondiente con los parámetros completos."
+                        "submit_ilp_model, submit_dp_model o submit_inventory_model). "
+                        "Si NO puedes usar tools, responde SOLO con un bloque JSON así:\n"
+                        '```json\n'
+                        '{"tool_name": "submit_lp_model", "reasoning": "justificación", '
+                        '"params": {los parámetros completos}}\n'
+                        '```\n'
+                        "Sé breve y responde con la clasificación estructurada."
                     ),
                 }
             ]
@@ -301,7 +381,7 @@ def _arbitrate(statement: str, groq_result: dict, gemini_result: dict) -> dict:
             {"role": "user", "content": user_content},
         ],
         tools=CLASSIFICATION_TOOLS,
-        tool_choice="required",
+        tool_choice="auto",
         max_tokens=1000,
     )
     
@@ -404,20 +484,41 @@ def _sanitize_params(module_type: str, params: dict) -> dict:
 
 
 def classify_and_extract(statement: str) -> dict:
+    print("[CLASSIFY] Iniciando clasificacion del problema...")
+
+    resolution_method = "solo_groq"
+    groq_error = None
+
+    # --- Intento 1: Groq / Ollama ---
     try:
         final = _call_groq(statement)
+        print("[CLASSIFY] Clasificacion completada (Groq/Ollama).")
     except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"Error en la clasificación: {exc}") from exc
+        groq_error = exc
+        print(f"[CLASSIFY] Groq/Ollama fallo: {exc}")
+        print("[CLASSIFY] Intentando con Gemini como fallback...")
+
+        # --- Intento 2: Gemini como fallback ---
+        try:
+            final = _call_gemini(statement)
+            resolution_method = "solo_gemini_fallback"
+            print("[CLASSIFY] Clasificacion completada (Gemini fallback).")
+        except Exception as gemini_exc:  # noqa: BLE001
+            # Ambos fallaron — reportar el error más informativo
+            raise RuntimeError(
+                f"Error en la clasificación: ambos motores fallaron. "
+                f"Groq/Ollama: {groq_error} | Gemini: {gemini_exc}"
+            ) from gemini_exc
 
     verification = {
-        "groq_module_type": final["module_type"],
-        "groq_reasoning": final.get("reasoning"),
-        "gemini_module_type": None,
-        "gemini_reasoning": None,
+        "groq_module_type": final["module_type"] if resolution_method == "solo_groq" else None,
+        "groq_reasoning": final.get("reasoning") if resolution_method == "solo_groq" else None,
+        "gemini_module_type": final["module_type"] if resolution_method != "solo_groq" else None,
+        "gemini_reasoning": final.get("reasoning") if resolution_method != "solo_groq" else None,
         "final_module_type": final["module_type"],
         "agreement": True,
         "discussion_rounds": 0,
-        "resolution_method": "solo_groq",
+        "resolution_method": resolution_method,
     }
 
     assumptions_note = final.get("reasoning")

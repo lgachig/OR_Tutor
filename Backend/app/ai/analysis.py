@@ -131,25 +131,32 @@ def generate_analysis(
     else:
         sensitivity_summary = sensitivity
 
+    # Si procedure_used es muy grande, truncarlo para no colapsar la IA local (Ollama)
+    proc_str = json.dumps(procedure_used, ensure_ascii=False)
+    if len(proc_str) > 2000:
+        proc_str = proc_str[:2000] + "\n...[TRUNCADO PARA AHORRAR TOKENS]..."
+
     system = SYSTEM_TEMPLATE.format(
         module_label=MODULE_LABELS.get(module_type, module_type),
         statement=statement,
         params=json.dumps(params, ensure_ascii=False, indent=2),
         solution=json.dumps(solution, ensure_ascii=False, indent=2),
-        procedure_used=json.dumps(procedure_used, ensure_ascii=False, indent=2),
+        procedure_used=proc_str,
         sensitivity=json.dumps(sensitivity_summary, ensure_ascii=False, indent=2),
         structure=structure,
     )
 
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": "Genera el análisis siguiendo la estructura indicada, sin omitir ninguna iteración ni cálculo."}
+        {"role": "user", "content": "Genera el análisis siguiendo la estructura indicada. SÉ EXTREMADAMENTE CORTO Y CONCISO. MÁXIMO 150 PALABRAS EN TOTAL."}
     ]
 
+    print("[ANALYSIS] Redactando analisis final...")
     response = generate_content(
         messages=messages,
-        max_tokens=6000,
+        max_tokens=600
     )
+    print("[ANALYSIS] Analisis completado.")
 
     choices = response.get("choices") or response.get("candidates") or []
     if not choices:

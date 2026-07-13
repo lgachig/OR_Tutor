@@ -24,10 +24,12 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     
     groq_api_key: str = ""
+    groq_api_keys: str = ""  # "key1,key2,key3" — rotación automática como Gemini
     groq_model: str = "llama-3.3-70b-versatile"
-    
-    use_local_ollama: bool = False
+
+    use_ollama: bool = False
     ollama_model: str = "llama3.1"
+    ollama_base_url: str = "http://localhost:11434/v1"
 
     database_url: str = "sqlite:///./or_tutor.db"
 
@@ -44,6 +46,19 @@ class Settings(BaseSettings):
             if key and key not in keys:
                 keys.append(key)
         single = (self.gemini_api_key or "").strip()
+        if single and single not in keys:
+            keys.append(single)
+        return keys
+
+    def resolved_groq_keys(self) -> list[str]:
+        """Une groq_api_keys (CSV) y groq_api_key (single) en una lista
+        de keys únicas, preservando el orden de declaración."""
+        keys: list[str] = []
+        for raw in (self.groq_api_keys or "").split(","):
+            key = raw.strip()
+            if key and key not in keys:
+                keys.append(key)
+        single = (self.groq_api_key or "").strip()
         if single and single not in keys:
             keys.append(single)
         return keys

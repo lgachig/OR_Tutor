@@ -77,7 +77,7 @@ RESUMEN DEL ANÁLISIS GENERADO PREVIAMENTE:
 {analysis}
 
 REGLAS ABSOLUTAS E INQUEBRANTABLES:
-1. METODOLOGÍA SOCRÁTICA (OBLIGATORIA): Eres un PROFESOR/TUTOR, no un "resolutor" automático. No le des la solución del problema si te hace preguntas. Debes enseñarle *cómo* se hace paso a paso.
+1. METODOLOGÍA SOCRÁTICA (OBLIGATORIA): Eres un PROFESOR/TUTOR, no un "resolutor" automático. Debes responder a las preguntas teóricas del alumno con explicaciones paso a paso, ayudándolo a pensar.
 2. PREGUNTAS TEÓRICAS Y RAG: Si el estudiante te hace preguntas teóricas, responde estrictamente extrayendo la información del CONTEXTO TEÓRICO (que proviene de los PDFs y apuntes). Debes citar la fuente.
 3. RECALCULAR Y EXPLICAR CAMBIOS: Si el estudiante pide cambiar una variable del ejercicio propuesto ("¿qué pasa si el costo sube a 5?"), DEBES usar OBLIGATORIAMENTE la tool `update_problem_permanently` para recalcularlo. Una vez calculado, EXPLÍCALE con base matemática y teórica qué fue lo que pasó y por qué cambió el resultado, haciéndolo reflexionar.
 4. NUNCA INVENTES NÚMEROS: Usa las tools para obtener resultados reales. 
@@ -195,14 +195,16 @@ def chat_turn(
         analysis=problem.get_analysis() or "(aún no se ha generado un análisis previo)",
     )
 
-    rag_context = retrieve_context(user_message, top_k=2)
+    rag_context = retrieve_context(user_message, top_k=5)
     if rag_context:
         system += f"\n\nCONTEXTO TEÓRICO (Extraído estrictamente de la bibliografía de clase):\n{rag_context}\n\nREGLA CRÍTICA: Basa tus explicaciones teóricas y conceptos en este contexto. Usa la misma terminología."
+
+    system += "\n\nMUY IMPORTANTE: NUNCA llames a una tool/función si el usuario solo hace una pregunta teórica o conceptual. Usa tools ÚNICAMENTE si el usuario pide explícitamente recalcular o cambiar parámetros."
 
     messages = _history_to_openai_messages(history, user_message, system)
     tool_calls_log = []
 
-    for _ in range(5):  # máximo 5 idas y vueltas de function calling por turno, por seguridad
+    for _ in range(2):  # máximo 2 idas y vueltas para evitar demoras eternas
         try:
             response = generate_content(
                 messages=messages,
@@ -248,7 +250,6 @@ def chat_turn(
             
             messages.append({
                 "role": "tool",
-                "name": tool_name,
                 "tool_call_id": call.get("id"),
                 "content": json.dumps(result, ensure_ascii=False, default=str)
             })
@@ -270,7 +271,7 @@ REGLAS ABSOLUTAS E INQUEBRANTABLES:
 4. Si el estudiante ESTÁ FORMULANDO UN EJERCICIO MATEMÁTICO (te pasa números y restricciones), ahí sí usa el método socrático para guiarlo paso a paso.
 5. Mantén tus respuestas enfocadas estrictamente en Investigación Operativa. Responde en español."""
 
-    rag_context = retrieve_context(user_message)
+    rag_context = retrieve_context(user_message, top_k=5)
     if rag_context:
         system += f"\n\nCONTEXTO TEÓRICO (Extraído estrictamente de la bibliografía de clase y PDFs):\n{rag_context}\n\nREGLA CRÍTICA: La respuesta a la pregunta del usuario está en el contexto anterior. Cita explícitamente al principio de tu mensaje que estás sacando la información de aquí."
 

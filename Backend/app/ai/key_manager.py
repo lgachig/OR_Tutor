@@ -152,3 +152,65 @@ class GeminiKeyManager:
 
 
 key_manager = GeminiKeyManager()
+
+
+class GroqKeyManager:
+    """Rotación automática entre múltiples GROQ_API_KEY, mismo patrón
+    que GeminiKeyManager pero para Groq (rate limits de 30 req/min)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._current_index = 0
+        self._exhausted_at: dict[int, float] = {}
+        self._cooldown_seconds = 60.0
+
+    def _keys(self) -> list[str]:
+        return settings.resolved_groq_keys()
+
+    def has_keys(self) -> bool:
+        return len(self._keys()) > 0
+
+    def call_with_rotation(self, fn: Callable[[str], T]) -> T:
+        keys = self._keys()
+        if not keys:
+            raise NoApiKeysAvailableError("No hay GROQ_API_KEY configurada.")
+
+        now = time.time()
+        available = [
+            i for i in range(len(keys))
+            if self._exhausted_at.get(i) is None
+            or (now - self._exhausted_at[i]) > self._cooldown_seconds
+        ]
+
+        with self._lock:
+            start = self._current_index if self._current_index < len(keys) else 0
+        if start in available:
+            order = [start] + [i for i in available if i != start]
+        elif available:
+            order = available
+        else:
+            order = list(range(len(keys)))
+
+        last_error: Exception | None = None
+        for index in order:
+            try:
+                result = fn(keys[index])
+                with self._lock:
+                    self._current_index = index
+                logger.info("Groq: request atendida con key #%d/%d.", index + 1, len(keys))
+                return result
+            except Exception as exc:  # noqa: BLE001
+                if _is_quota_error(exc):
+                    with self._lock:
+                        self._exhausted_at[index] = time.time()
+                    logger.warning("Groq key #%d agotada. Rotando.", index + 1)
+                    last_error = exc
+                    continue
+                raise
+
+        raise AllKeysExhaustedError(
+            f"Las {len(keys)} GROQ_API_KEY configuradas agotaron su cuota."
+        ) from last_error
+
+
+groq_key_manager = GroqKeyManager()

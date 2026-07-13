@@ -29,6 +29,7 @@ from app.ai.key_manager import (
     AllKeysExhaustedError,
     NoApiKeysAvailableError,
     key_manager,
+    groq_key_manager,
 )
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
@@ -45,7 +46,7 @@ class GeminiAPIError(LLMAPIError):
 
 def has_ai_configured() -> bool:
     from app.config import settings
-    return bool(settings.groq_api_key)
+    return settings.use_ollama or bool(settings.groq_api_key)
 
 
 def has_gemini_configured() -> bool:
@@ -54,9 +55,9 @@ def has_gemini_configured() -> bool:
 
 
 def has_dual_verification_configured() -> bool:
-    """True si hay lo necesario para la doble verificación de clasificación
-    (Groq + Gemini). Si falta alguno, classify_and_extract debe fallar con
-    un error explícito en vez de degradar silenciosamente a un solo motor."""
+    from app.config import settings
+    if settings.use_ollama:
+        return True
     return has_ai_configured() and has_gemini_configured()
 
 
@@ -72,19 +73,19 @@ def _do_request(api_key: str, payload: dict, use_model: str, base_url: str = GRO
         method="POST",
     )
     try:
-        with urlopen(request, timeout=60) as response:
+        with urlopen(request, timeout=300) as response:
             result = json.loads(response.read().decode("utf-8"))
             usage = result.get("usage", {})
             if usage:
-                print(f"📊 [API] Tokens consumidos - Prompt: {usage.get('prompt_tokens', 0)} | Respuesta: {usage.get('completion_tokens', 0)} | TOTAL: {usage.get('total_tokens', 0)}")
+                print(f"[API] Tokens consumidos - Prompt: {usage.get('prompt_tokens', 0)} | Respuesta: {usage.get('completion_tokens', 0)} | TOTAL: {usage.get('total_tokens', 0)}")
             return result
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise LLMAPIError(f"El proveedor devolvió HTTP {exc.code}: {detail}") from exc
+        raise LLMAPIError(f"La API devolvió HTTP {exc.code}: {detail}") from exc
     except URLError as exc:
-        raise LLMAPIError(f"No se pudo contactar al proveedor de IA: {exc}") from exc
+        raise LLMAPIError(f"No se pudo contactar a la API: {exc}") from exc
     except (json.JSONDecodeError, TimeoutError, OSError) as exc:
-        raise LLMAPIError(f"Respuesta inesperada del proveedor: {exc}") from exc
+        raise LLMAPIError(f"Respuesta inesperada de la API: {exc}") from exc
 
 
 def _generate_content_gemini_openai_adapter(
@@ -145,44 +146,62 @@ def generate_content(
     temperature: float = 0.2,
     max_tokens: int = 2000,
 ) -> dict:
+    """Cadena de prioridad inteligente:
+      1. Groq (cloud, ~1-2s, gratis) — si GROQ_API_KEY está configurada
+      2. Gemini via adapter (cloud, ~2-3s, gratis) — si GEMINI_API_KEYS están configuradas
+      3. Ollama (local, ~15-60s, sin internet) — si USE_OLLAMA=True
+
+    Antes todo iba directo a Ollama cuando USE_OLLAMA=True, haciendo que
+    TODO fuera lento. Ahora USE_OLLAMA significa "disponible como respaldo
+    de emergencia", no "usar para todo".
+    """
     from app.config import settings
-    
-    if settings.use_local_ollama:
-        use_model = model or settings.ollama_model
-        api_key = "ollama"
-        base_url = "http://localhost:11434/v1"
-    else:
+
+    # --- Preparar payload genérico ---
+    def _build_payload(mdl: str, is_ollama: bool = False) -> dict:
+        p: dict = {"model": mdl, "messages": messages, "temperature": temperature}
+        if not is_ollama:
+            p["max_tokens"] = max_tokens
+        if tools:
+            p["tools"] = [{"type": "function", "function": t} for t in tools]
+        if tool_choice:
+            p["tool_choice"] = tool_choice
+        return p
+
+    # --- Intento 1: Groq con rotación de keys (cloud, más rápido) ---
+    if groq_key_manager.has_keys():
         use_model = model or settings.groq_model
-        api_key = settings.groq_api_key
-        base_url = GROQ_BASE_URL
-        if not api_key:
-            raise MissingApiKeyError("GROQ_API_KEY no configurada. Obtenla en console.groq.com")
+        payload = _build_payload(use_model)
+        try:
+            return groq_key_manager.call_with_rotation(
+                lambda api_key: _do_request(api_key, payload, use_model)
+            )
+        except Exception as exc:
+            print(f"[AI] Groq falló (todas las keys): {exc}. Intentando Gemini...")
 
-    payload: dict = {
-        "model": use_model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    }
-    if tools:
-        # OpenAI/Groq espera un array de objetos con "type": "function"
-        payload["tools"] = [{"type": "function", "function": t} for t in tools]
-    if tool_choice:
-        payload["tool_choice"] = tool_choice
-
-    try:
-        return _do_request(api_key, payload, use_model, base_url=base_url)
-    except Exception as exc:
-        if "429" in str(exc) or "rate_limit" in str(exc).lower() or "limit" in str(exc).lower() or "413" in str(exc):
-            print("⚠️ [Fallback] Límite de Groq alcanzado. Usando Gemini de forma transparente.")
+    # --- Intento 2: Gemini via adapter (cloud, segundo más rápido) ---
+    if has_gemini_configured():
+        try:
             return _generate_content_gemini_openai_adapter(
                 messages=messages,
                 tools=tools,
-                tool_choice="required" if tool_choice else None,
+                tool_choice="auto" if tool_choice else None,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
-        raise
+        except Exception as exc:
+            print(f"[AI] Gemini falló ({type(exc).__name__}: {exc}). Intentando Ollama local...")
+
+    # --- Intento 3: Ollama (local, lento pero sin dependencia de internet) ---
+    if settings.use_ollama:
+        use_model = model or settings.ollama_model
+        return _do_request("ollama", _build_payload(use_model, is_ollama=True), use_model, base_url=settings.ollama_base_url)
+
+    # --- Sin ningún proveedor disponible ---
+    raise MissingApiKeyError(
+        "No hay ningún proveedor de IA configurado. Configura GROQ_API_KEY, "
+        "GEMINI_API_KEYS, o activa USE_OLLAMA en el archivo .env"
+    )
 
 
 def _messages_to_gemini_payload(messages: list[dict]) -> tuple[dict | None, list[dict]]:
@@ -190,6 +209,9 @@ def _messages_to_gemini_payload(messages: list[dict]) -> tuple[dict | None, list
     que espera generateContent de Gemini, soportando function calling."""
     system_instruction = None
     contents: list[dict] = []
+    
+    # Mapeo de tool_call_id a nombre de función para poder construir functionResponse sin error 400 en Groq
+    tool_call_names: dict[str, str] = {}
     
     for message in messages:
         role = message.get("role")
@@ -204,6 +226,9 @@ def _messages_to_gemini_payload(messages: list[dict]) -> tuple[dict | None, list
             if "tool_calls" in message:
                 for tc in message["tool_calls"]:
                     fc = tc.get("function", {})
+                    tc_id = tc.get("id")
+                    if tc_id:
+                        tool_call_names[tc_id] = fc.get("name", "")
                     try:
                         args = json.loads(fc.get("arguments", "{}"))
                     except json.JSONDecodeError:
@@ -224,11 +249,14 @@ def _messages_to_gemini_payload(messages: list[dict]) -> tuple[dict | None, list
             except json.JSONDecodeError:
                 resp_json = {"result": content}
                 
+            tc_id = message.get("tool_call_id")
+            tool_name = tool_call_names.get(tc_id) if tc_id else message.get("name", "unknown_tool")
+                
             contents.append({
                 "role": "user",
                 "parts": [{
                     "functionResponse": {
-                        "name": message.get("name", "unknown_tool"),
+                        "name": tool_name,
                         "response": resp_json
                     }
                 }]
@@ -256,7 +284,7 @@ def _do_request_gemini(api_key: str, payload: dict, model: str) -> dict:
             usage = result.get("usageMetadata", {})
             if usage:
                 print(
-                    f"📊 [Gemini API] Tokens consumidos - Prompt: {usage.get('promptTokenCount', 0)} "
+                    f"[Gemini API] Tokens consumidos - Prompt: {usage.get('promptTokenCount', 0)} "
                     f"| Respuesta: {usage.get('candidatesTokenCount', 0)} "
                     f"| TOTAL: {usage.get('totalTokenCount', 0)}"
                 )

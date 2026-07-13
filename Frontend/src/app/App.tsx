@@ -1,5 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import Markdown from "react-markdown";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import {
   LayoutDashboard, TrendingUp, Truck, Network, Binary, GitBranch, Package,
   MessageSquare, FileText, BookOpen, Settings, Plus, ChevronRight, Send,
@@ -10,6 +13,8 @@ import {
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert";
 import { Skeleton } from "./components/ui/skeleton";
+import { LPGraph } from "./components/LPGraph";
+import { TransportGraph } from "./components/TransportGraph";
 import {
   BackendSolution,
   ChatHistoryItem,
@@ -162,7 +167,17 @@ function ProgressBar({ value, color = "blue" }: { value: number; color?: string 
 function FormulaBlock({ children }: { children: React.ReactNode }) {
   return (
     <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 font-mono text-sm text-slate-800 leading-relaxed overflow-x-auto shadow-inner">
-      {children}
+      {typeof children === "string" ? <FormattedMarkdown text={children} /> : children}
+    </div>
+  );
+}
+
+function FormattedMarkdown({ text, className = "" }: { text: string; className?: string }) {
+  return (
+    <div className={`prose prose-sm max-w-none prose-slate prose-p:my-1 prose-ul:my-1 prose-ol:my-1 ${className}`}>
+      <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+        {text}
+      </Markdown>
     </div>
   );
 }
@@ -359,7 +374,7 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
                       : "bg-blue-600 text-white rounded-tr-sm"
                   }`}>
                     {message.role === "assistant" ? (
-                      <Markdown>{message.text}</Markdown>
+                      <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{message.text}</Markdown>
                     ) : (
                       message.text
                     )}
@@ -643,7 +658,7 @@ function SensitivityCard({
         </div>
       ) : data?.ai_analysis ? (
         <div className="mt-4 p-6 rounded-xl border border-slate-200 bg-white shadow-sm text-sm text-slate-700 whitespace-pre-wrap leading-relaxed prose prose-sm prose-slate max-w-none prose-p:my-2">
-          <Markdown>{data.ai_analysis}</Markdown>
+          <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{data.ai_analysis}</Markdown>
         </div>
       ) : sensitivityRows.length > 0 ? (
         <div className="mt-4 space-y-4">
@@ -748,7 +763,7 @@ function IterationBlock({ iteration, index }: { iteration: Record<string, any>; 
   return (
     <div className="rounded-lg border border-slate-200 p-3 space-y-2">
       <div className="text-xs font-semibold text-slate-700">Iteración {index + 1}</div>
-      <div className="text-xs text-slate-600">{iteration.note}</div>
+      <div className="text-xs text-slate-600"><FormattedMarkdown text={iteration.note} /></div>
       {iteration.tableau_before && (
         <div>
           <div className="text-[11px] text-slate-500 mb-1">Tabla antes del pivoteo</div>
@@ -827,7 +842,15 @@ function MethodProcedureCard({ method, procedures, hasProblem }: { method: strin
               </tbody>
             </table>
           </div>
-          <div className="text-xs text-slate-500">{proc.note}</div>
+          <div className="mt-4">
+            <LPGraph 
+              vertices={proc.feasible_vertices} 
+              xName={proc.x_variable} 
+              yName={proc.y_variable} 
+              objectiveSense={proc.optimal_vertex?.sense ?? "MAX"} 
+            />
+          </div>
+          <div className="text-xs text-slate-500"><FormattedMarkdown text={proc.note} /></div>
         </div>
       )}
 
@@ -840,7 +863,7 @@ function MethodProcedureCard({ method, procedures, hasProblem }: { method: strin
 
       {hasProblem && proc && method === "Gran M" && proc.available && (
         <div className="space-y-3">
-          <div className="text-xs text-slate-600">{proc.note} (M = {proc.M?.toLocaleString?.() ?? proc.M})</div>
+          <div className="text-xs text-slate-600"><FormattedMarkdown text={proc.note + " (M = " + (proc.M?.toLocaleString?.() ?? proc.M) + ")"} /></div>
           {proc.iterations?.map((it: any, i: number) => <IterationBlock key={i} iteration={it} index={i} />)}
           <div className="text-xs font-semibold text-emerald-700">Z* = {formatNumber(proc.final_objective_value, 4)}</div>
         </div>
@@ -851,7 +874,7 @@ function MethodProcedureCard({ method, procedures, hasProblem }: { method: strin
           <div>
             <div className="text-xs font-semibold text-slate-700 mb-2">Fase 1 — minimizar suma de artificiales</div>
             {proc.phase1?.skipped ? (
-              <div className="text-xs text-slate-500">{proc.phase1.note}</div>
+              <div className="text-xs text-slate-500"><FormattedMarkdown text={proc.phase1.note} /></div>
             ) : (
               <div className="space-y-3">
                 {proc.phase1?.iterations?.map((it: any, i: number) => <IterationBlock key={i} iteration={it} index={i} />)}
@@ -874,7 +897,7 @@ function MethodProcedureCard({ method, procedures, hasProblem }: { method: strin
       )}
 
       {hasProblem && proc && method === "Software" && (
-        <div className="text-xs text-slate-600">{proc.note}</div>
+        <div className="text-xs text-slate-600"><FormattedMarkdown text={proc.note} /></div>
       )}
     </Card>
   );
@@ -883,11 +906,9 @@ function MethodProcedureCard({ method, procedures, hasProblem }: { method: strin
 // ─── Screen: LP Module ────────────────────────────────────────────────────────
 function LPModule() {
   const { problem } = useCurrentProblem("lp");
-  const [activeTab, setActiveTab] = useState("modelo");
   const [objType, setObjType] = useState<"MAX" | "MIN">("MAX");
   const [method, setMethod] = useState("Simplex");
 
-  const tabs = ["Descripción", "Datos", "Variables", "Modelo", "Resolución", "Interpretación", "IA Socrática", "Validación"];
   const model = problem?.params as {
     variables?: string[];
     var_labels?: Record<string, string>;
@@ -925,24 +946,6 @@ function LPModule() {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      <div className="bg-white border-b border-slate-200 px-6">
-        <div className="flex gap-0 overflow-x-auto">
-          {tabs.map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab.toLowerCase())}
-              className={`px-4 py-3 text-xs font-medium whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
-                activeTab === tab.toLowerCase()
-                  ? "border-blue-500 text-blue-600"
-                  : "border-transparent text-slate-500 hover:text-slate-700"
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
-        </div>
-      </div>
-
       <div className="flex-1 flex overflow-hidden">
         <div className="flex-[3] overflow-y-auto p-6 space-y-5 bg-[#f8f9fb]">
           {!problem && (
@@ -1129,16 +1132,22 @@ function LPModule() {
             <div className="bg-slate-50 rounded-lg p-3 text-xs space-y-1">
               {(solution?.constraints ?? constraints.map((constraint) => ({
                 name: constraint.name ?? "Restricción",
+                relation: constraint.relation ?? "<=",
                 slack: 0,
                 binding: true,
-              }))).map((constraint, index) => (
-                <div key={`${constraint.name ?? "restriction"}-${index}`} className="flex justify-between">
-                  <span className="text-slate-500">{constraint.name ?? `Restricción ${index + 1}`}:</span>
-                  <span className="font-mono text-slate-700">
-                    {"slack" in constraint ? `S${index + 1} = ${formatScalar(constraint.slack)} ${constraint.binding ? "(activa)" : "(inactiva)"}` : "—"}
-                  </span>
-                </div>
-              ))}
+              }))).map((constraint, index) => {
+                const isGreater = constraint.relation?.includes(">");
+                const varName = isGreater ? `E${index + 1}` : `S${index + 1}`;
+                const label = isGreater ? "Exceso" : "Holgura";
+                return (
+                  <div key={`${constraint.name ?? "restriction"}-${index}`} className="flex justify-between">
+                    <span className="text-slate-500">{constraint.name ?? `Restricción ${index + 1}`}:</span>
+                    <span className="font-mono text-slate-700">
+                      {"slack" in constraint ? `${label} (${varName}) = ${formatScalar(constraint.slack)} ${constraint.binding ? "(activa)" : "(inactiva)"}` : "—"}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </Card>
 
@@ -1310,7 +1319,7 @@ function TransporteModule() {
               {solution.procedures[optMethod].iterations?.map((it: any, i: number) => (
                 <div key={i} className="rounded-lg border border-slate-200 p-2 text-[11px] text-slate-600">
                   <div className="font-semibold text-slate-700">Iteración {i + 1}</div>
-                  <div className="mt-0.5">{it.note}</div>
+                  <div className="mt-0.5"><FormattedMarkdown text={it.note} /></div>
                 </div>
               ))}
               {solution.procedures[optMethod].final_total_cost != null && (
@@ -1331,9 +1340,16 @@ function TransporteModule() {
             <div className="text-2xl font-bold font-mono text-emerald-700">
               Costo mínimo: ${formatNumber(solution?.objective_value ?? 380, 4)}
             </div>
-            <div className="text-xs text-emerald-600 mt-1">
+            <div className="text-xs text-emerald-600 mt-1 mb-4">
               {problem ? `Asignaciones reales devueltas: ${solution?.allocation?.length ?? 0}` : "Ahorro vs. solución inicial: $90 (19.1%)"}
             </div>
+            {solution?.allocation && (
+              <TransportGraph 
+                allocation={solution.allocation} 
+                origins={origins} 
+                destinations={destinations} 
+              />
+            )}
           </div>
         </Card>
 
@@ -2474,12 +2490,12 @@ function ChatScreen() {
                 </div>
               )}
               <div className="max-w-[70%]">
-                <div className={`px-4 py-3 rounded-2xl text-sm leading-relaxed ${
+                <div className={`px-4 py-3 rounded-2xl text-sm leading-relaxed prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-ol:my-1 ${
                   m.role === "ai"
-                    ? "bg-white border border-slate-200 text-slate-800 shadow-sm rounded-tl-sm"
-                    : "bg-blue-600 text-white rounded-tr-sm"
+                    ? "bg-white border border-slate-200 text-slate-800 shadow-sm rounded-tl-sm prose-slate"
+                    : "bg-blue-600 text-white rounded-tr-sm prose-invert"
                 }`}>
-                  {m.text}
+                  <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{m.text}</Markdown>
                 </div>
                 <span className={`text-[11px] text-slate-400 mt-1 block ${m.role === "user" ? "text-right" : ""}`}>{m.time}</span>
               </div>
@@ -3117,7 +3133,6 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
 
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
 const navItems: { id: Screen; icon: React.ElementType; label: string }[] = [
-  { id: "dashboard", icon: LayoutDashboard, label: "Dashboard" },
   { id: "lp", icon: TrendingUp, label: "Prog. Lineal" },
   { id: "transporte", icon: Truck, label: "Transporte" },
   { id: "redes", icon: Network, label: "Redes" },
@@ -3144,28 +3159,12 @@ function Sidebar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen)
 
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto py-3 space-y-0.5 px-2">
-        <div className="px-2 py-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Principal</div>
-        {navItems.slice(0, 1).map((item) => (
-          <NavItem key={item.id} item={item} active={screen === item.id} onClick={() => setScreen(item.id)} />
-        ))}
-        <div className="px-2 py-1.5 mt-2 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Módulos</div>
-        {navItems.slice(1).map((item) => (
+        <div className="px-2 py-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">Módulos</div>
+        {navItems.map((item) => (
           <NavItem key={item.id} item={item} active={screen === item.id} onClick={() => setScreen(item.id)} />
         ))}
       </nav>
 
-      {/* User */}
-      <div className="p-3 border-t border-[#1e2d4a]">
-        <div className="flex items-center gap-2 px-2 py-2 rounded-lg hover:bg-[#1e2d4a] transition-colors cursor-pointer">
-          <div className="w-7 h-7 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0">
-            <span className="text-xs font-bold text-white">AT</span>
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="text-xs font-medium text-slate-300 truncate">Ana Torres</div>
-            <div className="text-[10px] text-slate-500 truncate">Grupo IO-07</div>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }
@@ -3222,13 +3221,6 @@ function Topbar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen) 
         >
           <Plus size={13} /> Nuevo problema
         </button>
-        <button className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer relative">
-          <Bell size={16} />
-          <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-blue-500" />
-        </button>
-        <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center cursor-pointer">
-          <span className="text-xs font-bold text-white">AT</span>
-        </div>
       </div>
     </div>
   );
@@ -3236,7 +3228,7 @@ function Topbar({ screen, setScreen }: { screen: Screen; setScreen: (s: Screen) 
 
 // ─── App Root ─────────────────────────────────────────────────────────────────
 export default function App() {
-  const [screen, setScreen] = useState<Screen>("dashboard");
+  const [screen, setScreen] = useState<Screen>("wizard");
   const [activeProblems, setActiveProblems] = useState<Record<string, ActiveProblem>>({});
 
   const renderScreen = () => {
