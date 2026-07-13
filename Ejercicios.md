@@ -121,21 +121,7 @@ Planta 1 queda con holgura (x=2 < 4 → sobran 2 unidades de capacidad).
 ## 5. Programación Dinámica
 
 ### Enunciado
-> Una empresa tiene 4 unidades de presupuesto (en bloques de $10,000) para
-> repartir entre 3 proyectos, buscando maximizar el retorno total. El
-> retorno esperado de cada proyecto según las unidades de presupuesto
-> asignadas es:
->
-> | Unidades asignadas | Proyecto 1 | Proyecto 2 | Proyecto 3 |
-> |---|---|---|---|
-> | 0 | 0 | 0 | 0 |
-> | 1 | 3 | 4 | 2 |
-> | 2 | 5 | 6 | 4 |
-> | 3 | 6 | 7 | 6 |
-> | 4 | 7 | 7 | 8 |
->
-> ¿Cómo se deben repartir las 4 unidades de presupuesto entre los 3
-> proyectos para maximizar el retorno total?
+> Una empresa tiene 4 unidades de presupuesto (en bloques de $10,000) para repartir entre 3 proyectos, buscando maximizar el retorno total. El retorno esperado según las unidades asignadas es: Proyecto 1: 0 unidades = 0, 1 unidad = 3, 2 unidades = 5, 3 unidades = 6, 4 unidades = 7. Proyecto 2: 0 unidades = 0, 1 unidad = 4, 2 unidades = 6, 3 unidades = 7, 4 unidades = 7. Proyecto 3: 0 unidades = 0, 1 unidad = 2, 2 unidades = 4, 3 unidades = 6, 4 unidades = 8. Determine, usando programación dinámica con 3 etapas (una por proyecto) y el presupuesto como estado, cómo repartir las 4 unidades entre los 3 proyectos para maximizar el retorno total.
 
 ### Resultado esperado
 **Retorno total óptimo = 11**

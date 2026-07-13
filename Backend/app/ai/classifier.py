@@ -282,7 +282,7 @@ def _call_groq(statement: str, extra_context: str | None = None) -> dict:
         response = generate_content(
             messages=messages,
             tools=CLASSIFICATION_TOOLS,
-            tool_choice="auto",
+            tool_choice="required",
             max_tokens=1000,
         )
         try:

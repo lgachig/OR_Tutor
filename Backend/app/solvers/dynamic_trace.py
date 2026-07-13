@@ -99,6 +99,7 @@ def generate_dynamic_trace(
                 f"Esto aporta un retorno de {round(ret, 6)} y deja {next_rem} unidades para la siguiente etapa."
             ),
         })
+        remaining = next_rem
 
     return {
         "method": "backward_induction",

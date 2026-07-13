@@ -273,7 +273,7 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
           toolCalls: response.tool_calls,
         };
         setMessages((current) => [...current, assistantMsg]);
-        
+
         if (response.tool_calls && response.tool_calls.some((t) => t.tool === "update_problem_permanently")) {
           const pid = activeProblem?.id || activeProblem?.problem_id;
           if (pid) {
@@ -314,7 +314,7 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
 
   if (!isOpen) {
     return (
-      <button 
+      <button
         onClick={() => setIsOpen(true)}
         className="fixed bottom-6 right-6 w-14 h-14 bg-blue-600 rounded-full shadow-lg flex items-center justify-center text-white hover:bg-blue-700 transition-colors z-50 cursor-pointer"
       >
@@ -353,7 +353,7 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
           </div>
         ) : messages.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-500 leading-relaxed text-center">
-            {conversationId 
+            {conversationId
               ? "Pregunta sobre el problema actual o pide un análisis de sensibilidad."
               : "Pregunta cualquier concepto de Investigación Operativa. Consultaré directamente tu biblioteca de PDFs (Modo RAG Socrático)."
             }
@@ -368,11 +368,10 @@ function AIChatPanel({ module, conversationId }: { module: string; conversationI
                   </div>
                 )}
                 <div className={`max-w-[85%] ${message.role === "assistant" ? "" : "items-end"}`}>
-                  <div className={`px-3 py-2 rounded-xl text-sm leading-relaxed ${
-                    message.role === "assistant"
-                      ? "bg-blue-50 text-slate-800 border border-blue-100 rounded-tl-sm prose prose-sm prose-slate max-w-none prose-p:my-1 prose-ul:my-1 prose-li:my-0"
-                      : "bg-blue-600 text-white rounded-tr-sm"
-                  }`}>
+                  <div className={`px-3 py-2 rounded-xl text-sm leading-relaxed ${message.role === "assistant"
+                    ? "bg-blue-50 text-slate-800 border border-blue-100 rounded-tl-sm prose prose-sm prose-slate max-w-none prose-p:my-1 prose-ul:my-1 prose-li:my-0"
+                    : "bg-blue-600 text-white rounded-tr-sm"
+                    }`}>
                     {message.role === "assistant" ? (
                       <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{message.text}</Markdown>
                     ) : (
@@ -670,12 +669,12 @@ function SensitivityCard({
                 {parameter.critical && <Badge color="red">Crítico</Badge>}
               </div>
               <p className="text-sm text-slate-600 mb-4">
-                El valor original de este parámetro es <strong>{formatNumber(parameter.original_value, 4)}</strong>. 
+                El valor original de este parámetro es <strong>{formatNumber(parameter.original_value, 4)}</strong>.
                 {parameter.elasticity_approx != null && (
                   <span> Su elasticidad aproximada es <strong>{parameter.elasticity_approx}</strong>.</span>
                 )}
               </p>
-              
+
               <div className="space-y-2">
                 {parameter.points.map((point) => {
                   const cmp = point.comparison;
@@ -685,13 +684,13 @@ function SensitivityCard({
                     <div key={point.delta_pct} className="text-sm text-slate-700 bg-slate-50 p-3 rounded-lg border border-slate-100">
                       <div>
                         <strong>Cambio al {point.delta_pct > 0 ? "+" : ""}{point.delta_pct}%: </strong>
-                        Si el valor cambia a <strong>{formatNumber(point.new_param_value, 4)}</strong>, 
+                        Si el valor cambia a <strong>{formatNumber(point.new_param_value, 4)}</strong>,
                         el nuevo valor óptimo (Z) sería <strong>{point.new_objective_value ?? "—"}</strong>
                         {point.objective_change_pct != null && (
                           <span className="text-slate-500"> (variación del {point.objective_change_pct > 0 ? "+" : ""}{point.objective_change_pct}%)</span>
                         )}.
                       </div>
-                      
+
                       {(enter.length > 0 || leave.length > 0) && (
                         <div className="mt-2 flex gap-3 text-xs">
                           {enter.length > 0 && <span className="text-emerald-700 font-medium">Entra a la base: {enter.join(", ")}</span>}
@@ -843,11 +842,11 @@ function MethodProcedureCard({ method, procedures, hasProblem }: { method: strin
             </table>
           </div>
           <div className="mt-4">
-            <LPGraph 
-              vertices={proc.feasible_vertices} 
-              xName={proc.x_variable} 
-              yName={proc.y_variable} 
-              objectiveSense={proc.optimal_vertex?.sense ?? "MAX"} 
+            <LPGraph
+              vertices={proc.feasible_vertices}
+              xName={proc.x_variable}
+              yName={proc.y_variable}
+              objectiveSense={proc.optimal_vertex?.sense ?? "MAX"}
             />
           </div>
           <div className="text-xs text-slate-500"><FormattedMarkdown text={proc.note} /></div>
@@ -1032,9 +1031,8 @@ function LPModule() {
                   <button
                     key={type}
                     disabled
-                    className={`px-4 py-2 text-xs font-semibold transition-colors cursor-not-allowed ${
-                      objType === type ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-400 opacity-50"
-                    }`}
+                    className={`px-4 py-2 text-xs font-semibold transition-colors cursor-not-allowed ${objType === type ? "bg-blue-600 text-white" : "bg-slate-100 text-slate-400 opacity-50"
+                      }`}
                   >
                     {type}
                   </button>
@@ -1050,15 +1048,15 @@ function LPModule() {
               <span className="w-6 h-6 bg-blue-600 text-white rounded-full flex items-center justify-center text-xs font-bold">5</span>
               <h3 className="text-sm font-semibold text-slate-800">Restricciones</h3>
             </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200">
-                {["Nombre", "Expresión", "Tipo", "Límite"].map((header) => (
-                  <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
-                ))}
-              </tr>
-            </thead>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200">
+                    {["Nombre", "Expresión", "Tipo", "Límite"].map((header) => (
+                      <th key={header} className="px-3 py-2 text-left font-semibold text-slate-600">{header}</th>
+                    ))}
+                  </tr>
+                </thead>
                 <tbody className="divide-y divide-slate-100">
                   {constraints.map((constraint) => (
                     <tr key={`${constraint.name}-${constraint.rhs}`} className="hover:bg-slate-50">
@@ -1099,9 +1097,8 @@ function LPModule() {
                 <button
                   key={currentMethod}
                   onClick={() => setMethod(currentMethod)}
-                  className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                    method === currentMethod ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                  }`}
+                  className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${method === currentMethod ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                    }`}
                 >
                   {currentMethod}
                 </button>
@@ -1267,9 +1264,8 @@ function TransporteModule() {
               <button
                 key={method}
                 onClick={() => setInitMethod(method)}
-                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                  initMethod === method ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                }`}
+                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${initMethod === method ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
               >
                 {method}
               </button>
@@ -1305,9 +1301,8 @@ function TransporteModule() {
               <button
                 key={method}
                 onClick={() => setOptMethod(method)}
-                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                  optMethod === method ? "bg-purple-600 text-white border-purple-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                }`}
+                className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${optMethod === method ? "bg-purple-600 text-white border-purple-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
               >
                 {method}
               </button>
@@ -1344,10 +1339,10 @@ function TransporteModule() {
               {problem ? `Asignaciones reales devueltas: ${solution?.allocation?.length ?? 0}` : "Ahorro vs. solución inicial: $90 (19.1%)"}
             </div>
             {solution?.allocation && (
-              <TransportGraph 
-                allocation={solution.allocation} 
-                origins={origins} 
-                destinations={destinations} 
+              <TransportGraph
+                allocation={solution.allocation}
+                origins={origins}
+                destinations={destinations}
               />
             )}
           </div>
@@ -1434,11 +1429,26 @@ function RedesModule() {
   };
 
   const optimalPath = solution && "optimal_path" in solution ? solution.optimal_path : ["A", "C", "B", "D", "F"];
+  const treeEdgeSet = solution && "tree_edges" in solution
+    ? new Set(solution.tree_edges.flatMap((e) => [`${e.from}->${e.to}`, `${e.to}->${e.from}`]))
+    : null;
+  const flowEdgeSet = solution && "flows" in solution
+    ? new Set(solution.flows.filter((f) => f.flow > 0).map((f) => `${f.from}->${f.to}`))
+    : null;
   const isOptimal = (from: string, to: string) => {
+    if (treeEdgeSet) return treeEdgeSet.has(`${from}->${to}`);
+    if (flowEdgeSet) return flowEdgeSet.has(`${from}->${to}`);
     for (let index = 0; index < optimalPath.length - 1; index += 1) {
       if (optimalPath[index] === from && optimalPath[index + 1] === to) return true;
     }
     return false;
+  };
+  const subtypeLabels: Record<string, string> = {
+    shortest_path: "Ruta más corta",
+    mst: "Árbol expansión mínima",
+    max_flow: "Flujo máximo",
+    min_cost_flow: "Flujo costo mínimo",
+    assignment: "Asignación",
   };
 
   const stats = (() => {
@@ -1489,14 +1499,22 @@ function RedesModule() {
             <button
               key={modelName}
               onClick={() => setActiveModel(modelName)}
-              className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                activeModel === modelName ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-              }`}
+              className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${activeModel === modelName ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
             >
               {modelName}
             </button>
           ))}
         </div>
+
+        {problem && activeModel !== subtypeLabels[subtype ?? "shortest_path"] && (
+          <Alert>
+            <AlertTitle>Este problema no es de tipo "{activeModel}"</AlertTitle>
+            <AlertDescription>
+              El problema que resolviste fue clasificado como "{subtypeLabels[subtype ?? "shortest_path"]}". Resuelve un enunciado de ese tipo para ver su grafo, traza y resultados en esta pestaña.
+            </AlertDescription>
+          </Alert>
+        )}
 
         <Card className="p-5">
           <h3 className="text-sm font-semibold text-slate-800 mb-4">Grafo de red — {activeModel}</h3>
@@ -1716,13 +1734,12 @@ function ILPModule() {
               {solution.branch_and_bound.nodes.map((node: any) => (
                 <div
                   key={node.node_id}
-                  className={`rounded-lg border px-3 py-2 text-xs ${
-                    node.status === "integer_feasible"
-                      ? "border-emerald-300 bg-emerald-50"
-                      : node.status === "bounded" || node.status === "infeasible"
-                        ? "border-red-200 bg-red-50"
-                        : "border-blue-200 bg-blue-50"
-                  }`}
+                  className={`rounded-lg border px-3 py-2 text-xs ${node.status === "integer_feasible"
+                    ? "border-emerald-300 bg-emerald-50"
+                    : node.status === "bounded" || node.status === "infeasible"
+                      ? "border-red-200 bg-red-50"
+                      : "border-blue-200 bg-blue-50"
+                    }`}
                   style={{ marginLeft: `${Math.min(node.depth, 6) * 16}px` }}
                 >
                   <div className="font-semibold text-slate-700">
@@ -1791,7 +1808,6 @@ function ILPModule() {
 // ─── Screen: Dinámica ─────────────────────────────────────────────────────────
 function DinamicaModule() {
   const { problem } = useCurrentProblem("dinamica");
-  const [stages, setStages] = useState(4);
   const [selectedTraceStage, setSelectedTraceStage] = useState<number>(1);
 
   const model = problem?.params as {
@@ -1802,7 +1818,7 @@ function DinamicaModule() {
   } | undefined;
   const solution = problem?.solution as DynamicSolution | undefined;
 
-  const numStages = model?.num_stages ?? stages;
+  const numStages = model?.num_stages ?? 4;
   const resourceUnits = model?.resource_units ?? 5;
 
   const dpTable = solution?.dp_table ?? [
@@ -1960,10 +1976,7 @@ function DinamicaModule() {
           <div className="grid grid-cols-3 gap-4">
             <div>
               <label className="text-xs text-slate-500 mb-2 block">Número de etapas (N)</label>
-              <div className="flex items-center gap-3">
-                <input type="range" min={2} max={10} value={stages} onChange={(e) => setStages(Number(e.target.value))} className="flex-1 accent-blue-600" />
-                <span className="text-sm font-bold text-blue-700 w-6 text-center">{numStages}</span>
-              </div>
+              <input value={numStages} readOnly className="w-full text-sm border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30 bg-white font-mono font-bold text-blue-700" />
             </div>
             <div>
               <label className="text-xs text-slate-500 mb-2 block">Unidades de recurso</label>
@@ -2019,15 +2032,13 @@ function DinamicaModule() {
                         return (
                           <td
                             key={s}
-                            className={`px-3 py-2.5 border border-slate-200 font-mono text-center transition-colors ${
-                              isOptimalStep ? "bg-emerald-100/70 border-emerald-400 font-bold" : "text-slate-700"
-                            }`}
+                            className={`px-3 py-2.5 border border-slate-200 font-mono text-center transition-colors ${isOptimalStep ? "bg-emerald-100/70 border-emerald-400 font-bold" : "text-slate-700"
+                              }`}
                           >
                             <div className="text-sm font-semibold text-slate-900">f* = {formatScalar(fVal)}</div>
                             <div
-                              className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                isOptimalStep ? "bg-emerald-600 text-white shadow-2xs font-bold" : "bg-blue-100 text-blue-800"
-                              }`}
+                              className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${isOptimalStep ? "bg-emerald-600 text-white shadow-2xs font-bold" : "bg-blue-100 text-blue-800"
+                                }`}
                             >
                               d* = {dVal}
                             </div>
@@ -2066,11 +2077,10 @@ function DinamicaModule() {
                 <button
                   key={stg.stage}
                   onClick={() => setSelectedTraceStage(stg.stage)}
-                  className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer font-medium ${
-                    selectedTraceStage === stg.stage
-                      ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
-                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                  }`}
+                  className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer font-medium ${selectedTraceStage === stg.stage
+                    ? "bg-blue-600 text-white border-blue-600 shadow-2xs"
+                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                    }`}
                 >
                   {stg.stage_label}
                 </button>
@@ -2103,11 +2113,10 @@ function DinamicaModule() {
                             {stEval.evaluations.map((ev) => (
                               <div
                                 key={ev.units_candidate}
-                                className={`flex items-center justify-between px-2 py-1 rounded text-xs font-mono ${
-                                  ev.is_optimal
-                                    ? "bg-emerald-50 text-emerald-900 border border-emerald-200 font-semibold"
-                                    : "bg-slate-50/70 text-slate-600"
-                                }`}
+                                className={`flex items-center justify-between px-2 py-1 rounded text-xs font-mono ${ev.is_optimal
+                                  ? "bg-emerald-50 text-emerald-900 border border-emerald-200 font-semibold"
+                                  : "bg-slate-50/70 text-slate-600"
+                                  }`}
                               >
                                 <span>d={ev.units_candidate} &rarr; {renderMathSubscripts(`r_${currentStgTrace.stage}(${ev.units_candidate})=${formatScalar(ev.immediate_return)} + f*_${currentStgTrace.stage + 1}(${ev.future_state})=${formatScalar(ev.future_return)}`)}</span>
                                 <span className={ev.is_optimal ? "text-emerald-700 font-bold" : "text-slate-700"}>
@@ -2244,9 +2253,8 @@ function InventariosModule() {
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
-              className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
-                activeTab === tab ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-              }`}
+              className={`px-3 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${activeTab === tab ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
             >
               {tab}
             </button>
@@ -2429,22 +2437,22 @@ function ChatScreen() {
     if (!text.trim()) return;
     const now = new Date();
     const time = `${now.getHours()}:${String(now.getMinutes()).padStart(2, "0")}`;
-    
+
     const historyForBackend = messages.map(m => ({
       role: m.role === "ai" ? "assistant" : "user",
       content: m.text
     }));
-    
+
     setMessages((m) => [...m, { role: "user", text, time }]);
     setInput("");
 
     try {
       const res = await sendGeneralChatMessage(text, historyForBackend);
       const replyTime = new Date();
-      setMessages((m) => [...m, { 
-        role: "ai", 
-        text: res.reply, 
-        time: `${replyTime.getHours()}:${String(replyTime.getMinutes()).padStart(2, "0")}` 
+      setMessages((m) => [...m, {
+        role: "ai",
+        text: res.reply,
+        time: `${replyTime.getHours()}:${String(replyTime.getMinutes()).padStart(2, "0")}`
       }]);
     } catch (err: any) {
       setMessages((m) => [...m, { role: "ai", text: `Error de conexión: ${err.message}`, time }]);
@@ -2490,11 +2498,10 @@ function ChatScreen() {
                 </div>
               )}
               <div className="max-w-[70%]">
-                <div className={`px-4 py-3 rounded-2xl text-sm leading-relaxed prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-ol:my-1 ${
-                  m.role === "ai"
-                    ? "bg-white border border-slate-200 text-slate-800 shadow-sm rounded-tl-sm prose-slate"
-                    : "bg-blue-600 text-white rounded-tr-sm prose-invert"
-                }`}>
+                <div className={`px-4 py-3 rounded-2xl text-sm leading-relaxed prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-ol:my-1 ${m.role === "ai"
+                  ? "bg-white border border-slate-200 text-slate-800 shadow-sm rounded-tl-sm prose-slate"
+                  : "bg-blue-600 text-white rounded-tr-sm prose-invert"
+                  }`}>
                   <Markdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>{m.text}</Markdown>
                 </div>
                 <span className={`text-[11px] text-slate-400 mt-1 block ${m.role === "user" ? "text-right" : ""}`}>{m.time}</span>
@@ -2735,9 +2742,8 @@ function BibliotecaScreen() {
             <button
               key={m}
               onClick={() => setFilter(m)}
-              className={`px-3 py-2 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                filter === m ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-              }`}
+              className={`px-3 py-2 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${filter === m ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
             >{m}</button>
           ))}
         </div>
@@ -2826,8 +2832,8 @@ function ConfiguracionScreen() {
             </div>
             <p className="text-xs text-slate-400 mt-1.5">
               {level === "Básico" ? "Respuestas simples y ejemplos concretos para principiantes" :
-               level === "Intermedio" ? "Balance entre orientación y formalismo matemático" :
-               "Respuestas con notación formal, demostraciones y teoría completa"}
+                level === "Intermedio" ? "Balance entre orientación y formalismo matemático" :
+                  "Respuestas con notación formal, demostraciones y teoría completa"}
             </p>
           </div>
           <div>
@@ -2839,8 +2845,8 @@ function ConfiguracionScreen() {
             </div>
             <p className="text-xs text-slate-400 mt-1.5">
               {strictness === "Nunca dar la respuesta" ? "La IA solo hace preguntas — nunca revela la solución" :
-               strictness === "Pista orientadora" ? "La IA da pistas y valida sin revelar la respuesta directamente" :
-               "La IA puede mostrar el paso a paso completo cuando es necesario"}
+                strictness === "Pista orientadora" ? "La IA da pistas y valida sin revelar la respuesta directamente" :
+                  "La IA puede mostrar el paso a paso completo cuando es necesario"}
             </p>
           </div>
         </div>
@@ -2979,7 +2985,7 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
                 </Alert>
               </div>
             )}
-            
+
             {loading && (
               <div className="mt-4 p-4 border border-blue-200 bg-blue-50 rounded-xl">
                 <div className="flex items-center gap-4 mb-3">
@@ -2987,8 +2993,8 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
                   <div>
                     <h3 className="text-sm font-bold text-blue-900 mb-0.5">
                       {progress < 30 ? "Analizando el enunciado..." :
-                       progress < 60 ? "Extrayendo parámetros matemáticos..." :
-                       "Resolviendo el modelo y redactando informe..."}
+                        progress < 60 ? "Extrayendo parámetros matemáticos..." :
+                          "Resolviendo el modelo y redactando informe..."}
                     </h3>
                     <p className="text-xs text-blue-800 opacity-80">Por favor, espera. Este proceso requiere varios cálculos y análisis de IA.</p>
                   </div>
@@ -3034,9 +3040,8 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
                 <button
                   key={model.id}
                   onClick={() => setSelected(model.id)}
-                  className={`p-4 border-2 rounded-xl text-left transition-all cursor-pointer ${
-                    selected === model.id ? colorBg[model.color] : "border-slate-200 bg-white hover:border-slate-300"
-                  } ${result.module_type === model.id ? `${colorBg[model.color]} border-2` : ""}`}
+                  className={`p-4 border-2 rounded-xl text-left transition-all cursor-pointer ${selected === model.id ? colorBg[model.color] : "border-slate-200 bg-white hover:border-slate-300"
+                    } ${result.module_type === model.id ? `${colorBg[model.color]} border-2` : ""}`}
                 >
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-sm font-semibold text-slate-800">{model.name}</span>
@@ -3082,12 +3087,12 @@ function WizardScreen({ setScreen }: { setScreen: (s: Screen) => void }) {
                       constraints: "Restricciones",
                     };
                     return (
-                    <tr key={key} className="hover:bg-slate-50">
-                      <td className="px-3 py-2 font-mono text-slate-700">{paramTranslations[key] ?? key}</td>
-                      <td className="px-3 py-2 font-mono text-slate-700 whitespace-pre-wrap">{renderValue(value, key)}</td>
-                      <td className="px-3 py-2 font-mono text-slate-500">—</td>
-                      <td className="px-3 py-2 font-mono text-emerald-600 font-bold">✓</td>
-                    </tr>
+                      <tr key={key} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-mono text-slate-700">{paramTranslations[key] ?? key}</td>
+                        <td className="px-3 py-2 font-mono text-slate-700 whitespace-pre-wrap">{renderValue(value, key)}</td>
+                        <td className="px-3 py-2 font-mono text-slate-500">—</td>
+                        <td className="px-3 py-2 font-mono text-emerald-600 font-bold">✓</td>
+                      </tr>
                     );
                   })}
                 </tbody>
@@ -3173,9 +3178,8 @@ function NavItem({ item, active, onClick }: { item: { icon: React.ElementType; l
   return (
     <button
       onClick={onClick}
-      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium transition-colors cursor-pointer ${
-        active ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-[#1e2d4a] hover:text-slate-200"
-      }`}
+      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left text-xs font-medium transition-colors cursor-pointer ${active ? "bg-blue-600 text-white" : "text-slate-400 hover:bg-[#1e2d4a] hover:text-slate-200"
+        }`}
     >
       <item.icon size={15} />
       {item.label}
