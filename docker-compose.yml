@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: or_tutor_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: or_tutor
+      POSTGRES_USER: or_tutor
+      POSTGRES_PASSWORD: or_tutor_password
+    ports:
+      - "15432:5432"
+    volumes:
+      - or_tutor_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U or_tutor -d or_tutor"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  or_tutor_pgdata:
