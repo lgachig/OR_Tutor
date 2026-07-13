@@ -110,4 +110,4 @@ pids/
 *~
 
 # Generated docs
-docs/.cache/
+docs/.cache/keys.practice.md
